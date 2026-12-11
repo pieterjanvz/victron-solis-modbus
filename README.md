@@ -1,8 +1,8 @@
 # Victron to Solis Modbus TCP Proxy
 
-A Node-RED based, read-only virtual Solis S6-EH3P Modbus TCP server using telemetry from a Victron GX device.
+A Node-RED based, read-only virtual Solis S6-EH3P Modbus TCP server using live data from a Victron GX device.
 
-The project translates live Victron system measurements into Solis-compatible Modbus registers. This allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
+This project converts live Victron system measurements into Solis-compatible Modbus registers. It allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
 
 ## Features
 
@@ -17,25 +17,25 @@ The project translates live Victron system measurements into Solis-compatible Mo
 - Provides battery power, battery state of charge, grid power, PV power and home consumption.
 - Supports multiple AC and DC PV sources.
 - Combines available home-consumption phase measurements.
-- Handles missing or stale telemetry.
+- Handles missing or outdated measurements.
 - Uses a synthetic device serial number.
 - Daily PV energy is explicitly reported as unavailable.
 - Includes a live monitoring dashboard.
 
 ## Architecture
 
-Victron GX telemetry is collected through Node-RED input nodes and stored in a time-limited cache.
+Victron GX measurements are collected through Node-RED input nodes and stored in a time-limited cache.
 
-The Modbus server exposes the cached measurements through a virtual Solis register map.
+The Modbus server makes the cached measurements available through a virtual Solis register map.
 
 ```text
 Victron GX services
         |
         v
-Node-RED telemetry inputs
+Node-RED input nodes
         |
         v
-Telemetry cache
+Measurement cache
         |
         v
 Solis register mapping
@@ -54,7 +54,7 @@ External Modbus client
 - Node-RED enabled.
 - Node-RED Dashboard 2.0 (FlowFuse Dashboard).
 - Modbus TCP client.
-- Network connectivity between the GX device and the Modbus client.
+- Network connection between the GX device and the Modbus client.
 
 ### Node-RED Dashboard 2.0
 
@@ -78,19 +78,19 @@ The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED
 4. Download `victron-solis-modbus.json` from this repository.
 5. Import the JSON file into Node-RED.
 6. Deploy the flow.
-7. Configure the inverter type:
+7. Select the inverter type:
    - `2030` for single-phase LV.
    - `2050` for three-phase LV.
-8. Allow the telemetry cache to populate.
-9. Connect your Modbus TCP client to the GX device on port `1502`.
+8. Allow the measurement cache to populate.
+9. Verify the input nodes before connecting an external Modbus client.
 
 **Important:** Ensure that port `1502` is available and reachable from the client network. Do not expose the Modbus TCP server directly to the public internet.
 
-## Verify telemetry inputs
+## Verify input measurements
 
-After importing and deploying the flow, verify that all Victron input nodes are receiving valid measurements.
+After importing and deploying the flow, verify that the required Victron input nodes are receiving valid measurements.
 
-Victron installations may differ in device instances, service identifiers and available measurement paths. Some input nodes may therefore need to be adjusted to match the local installation.
+PV power and lifetime energy inputs are optional. Missing or unavailable optional inputs do not prevent the proxy from operating with the remaining available sources.
 
 ### Verification steps
 
@@ -100,6 +100,7 @@ Victron installations may differ in device instances, service identifiers and av
 4. Verify that the expected measurements are received.
 5. Check the dashboard to confirm that values are displayed and updated.
 6. If an input does not receive data, verify its service, device instance and measurement path.
+7. Check that the dashboard does not report outdated data for required measurements.
 
 ### Inputs that may require adjustment
 
@@ -114,13 +115,17 @@ Depending on the installation, check the following sources:
 - Home consumption phases (L1, L2 and L3).
 - Victron system name.
 
+Victron installations may differ in device instances, service identifiers and available measurement paths. Some input nodes may therefore need to be adjusted to match the local installation.
+
 Use the available services and paths on your own GX device to select the correct input configuration.
 
 **Important:** Do not assume that device instance numbers are identical on every Victron installation.
 
-Optional PV and lifetime energy inputs can be unavailable without invalidating the other available PV measurements. Missing or stale home-consumption phases are ignored when calculating total home load.
+Optional PV and lifetime energy inputs can be unavailable without invalidating the other available PV measurements. Missing or outdated home-consumption phases are ignored when calculating total home load.
 
-After making changes, deploy the flow again and verify that the dashboard displays fresh measurements before connecting an external Modbus client.
+After making changes, deploy the flow again and verify that the dashboard displays current measurements.
+
+Once the inputs have been verified, test Modbus communication using a Modbus TCP client before connecting the intended external system.
 
 ## Configuration
 
@@ -137,7 +142,7 @@ The default configuration is `2050`.
 
 The startup configuration resets the inverter type to `2050` after a Node-RED restart. Change the startup inject node if a different default is required.
 
-### Telemetry sources
+### Measurement sources
 
 The proxy uses the following Victron measurements:
 
@@ -150,7 +155,7 @@ The proxy uses the following Victron measurements:
 - Home consumption on L1, L2 and L3.
 - Victron system name for dashboard identification.
 
-PV and lifetime energy sources are optional. Available and fresh measurements are combined.
+PV and lifetime energy sources are optional. Available and current measurements are combined.
 
 ## Modbus configuration
 
@@ -163,7 +168,7 @@ PV and lifetime energy sources are optional. Available and fresh measurements ar
 | Holding registers | Function code 03 |
 | Input registers | Function code 04 |
 
-Function codes 03 and 04 expose the same telemetry for compatibility.
+Function codes 03 and 04 expose the same measurements for compatibility.
 
 ## Register map
 
@@ -187,7 +192,7 @@ For detailed register information, data types and measurement handling, see [reg
 
 ## Power conventions
 
-The proxy translates Victron power signs to the expected Solis conventions:
+The proxy converts Victron power signs to the expected Solis conventions:
 
 | Measurement | Positive | Negative |
 |---|---|---|
@@ -201,20 +206,20 @@ Battery direction register:
 
 ## Data handling
 
-Measurements are considered valid only while fresh.
+Measurements are considered valid only while current.
 
-The telemetry cache uses a maximum age of 30 seconds.
+The measurement cache uses a maximum age of 30 seconds.
 
 ### PV power
 
-Total PV power is calculated by adding all available and fresh PV sources:
+Total PV power is calculated by adding all available and current PV sources:
 
 - AC PV inverter 1.
 - AC PV inverter 2.
 - DC solar charger 1.
 - DC solar charger 2.
 
-Missing or stale sources are ignored. A valid measurement of `0 W` is accepted.
+Missing or outdated sources are ignored. A valid measurement of `0 W` is accepted.
 
 ### Lifetime PV energy
 
@@ -222,23 +227,23 @@ Lifetime PV energy is calculated by adding the available AC and DC PV energy cou
 
 ### Daily PV energy
 
-Daily PV energy is not available from the configured Victron telemetry sources.
+Daily PV energy is not available from the configured Victron measurement sources.
 
 The proxy deliberately returns `0` instead of estimating daily energy from lifetime counters.
 
 ### Home load
 
-Home load is calculated by adding all valid and fresh Victron consumption measurements:
+Home load is calculated by adding all valid and current Victron consumption measurements:
 
 - L1.
 - L2.
 - L3.
 
-Missing or stale phases are ignored.
+Missing or outdated phases are ignored.
 
 ### Measurement availability
 
-Missing or stale measurements are not treated as valid measurements. Optional PV sources do not invalidate the total PV measurement when other sources are available.
+Missing or outdated measurements are not treated as valid measurements. Optional PV sources do not invalidate the total PV measurement when other sources are available.
 
 ## Data representation
 
@@ -256,7 +261,7 @@ Register scaling and units should be verified against the intended Solis client 
 This project is a compatibility proxy, not a physical Solis inverter.
 
 - Only selected Solis registers are implemented.
-- Function codes 03 and 04 expose the same telemetry for compatibility.
+- Function codes 03 and 04 expose the same measurements for compatibility.
 - Daily PV energy is unavailable.
 - Some identification and status registers contain fixed or synthetic values.
 - Register scaling and client compatibility should be validated against the intended Modbus client and Solis documentation.
