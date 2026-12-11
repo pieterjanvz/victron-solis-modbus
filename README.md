@@ -2,7 +2,7 @@
 
 A Node-RED based, read-only virtual Solis S6-EH3P Modbus TCP server using telemetry from a Victron GX device.
 
-This project translates live Victron system measurements into Solis-compatible Modbus registers. It allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
+The project translates live Victron system measurements into Solis-compatible Modbus registers. This allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
 
 ## Features
 
@@ -53,13 +53,14 @@ External Modbus client
 - Venus OS with Node-RED support.
 - Node-RED enabled.
 - Node-RED Dashboard 2.0 (FlowFuse Dashboard).
+- Modbus TCP client.
 - Network connectivity between the GX device and the Modbus client.
 
 ### Node-RED Dashboard 2.0
 
 The dashboard interface requires **FlowFuse Dashboard (Node-RED Dashboard 2.0)**.
 
-Install the following package:
+Required Node-RED package:
 
 `@flowfuse/node-red-dashboard`
 
@@ -67,7 +68,7 @@ Installation instructions:
 
 [FlowFuse Dashboard 2.0 – Getting Started](https://dashboard.flowfuse.com/getting-started)
 
-The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Dashboard 1.x nodes.
+The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED Dashboard 1.x nodes.
 
 ## Installation
 
@@ -235,4 +236,4 @@ Developed for Victron GX / Venus OS using Node-RED. Compatibility with different
 
 ## License
 
-This project is intended to be released under the MIT License. See [LICENSE](LICENSE) for details.
+This project is released under the MIT License. See [LICENSE](LICENSE) for details.
