@@ -46,13 +46,16 @@ Modbus TCP server :1502
 External Modbus client
 ```
 
-## Requirements
+Requirements
 
-- Victron GX device (Cerbo GX or compatible device)
-- Venus OS with Node-RED support
-- Node-RED enabled
-- Modbus TCP client
-- Network connectivity between the GX device and the Modbus client
+Victron GX device (Cerbo GX or compatible device)
+Venus OS with Node-RED support
+Node-RED enabled
+Node-RED Dashboard 2.0 (@flowfuse/node-red-dashboard)
+Modbus TCP client
+Network connectivity between the GX device and the Modbus client
+The dashboard interface requires Node-RED Dashboard 2.0. The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED Dashboard 1.x.
+- [Node-RED Dashboard 2.0 (FlowFuse)](https://dashboard.flowfuse.com/getting-started)
 
 ## Installation
 
