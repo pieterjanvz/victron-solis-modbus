@@ -2,24 +2,25 @@
 
 A Node-RED based, read-only virtual Solis S6-EH3P Modbus TCP server using telemetry from a Victron GX device.
 
-The project translates live Victron system measurements into Solis-compatible Modbus registers. This allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
+This project translates live Victron system measurements into Solis-compatible Modbus registers. It allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
 
 ## Features
 
-- Emulates a Solis S6-EH3P Modbus TCP device.
+- Emulates a virtual Solis S6-EH3P inverter.
 - Runs directly on a Victron GX device using Node-RED.
 - Modbus TCP server on port `1502`.
 - Read-only implementation: write requests are rejected.
-- Supports single-phase and three-phase LV configurations.
+- Supports single-phase and three-phase low-voltage configurations.
 - Selectable inverter type:
   - `2030` – Single-phase LV hybrid
   - `2050` – Three-phase LV hybrid
 - Provides battery power, battery state of charge, grid power, PV power and home consumption.
 - Supports multiple AC and DC PV sources.
 - Combines available home-consumption phase measurements.
-- Handles missing or stale telemetry without treating optional sources as zero.
+- Handles missing or stale telemetry.
 - Uses a synthetic device serial number.
 - Daily PV energy is explicitly reported as unavailable.
+- Includes a live monitoring dashboard.
 
 ## Architecture
 
@@ -48,33 +49,78 @@ External Modbus client
 
 ## Requirements
 
-- Victron GX device (Cerbo GX or compatible device)
-- Venus OS with Node-RED support
-- Node-RED enabled
-- Node-RED Dashboard 2.0 [Node-RED Dashboard 2.0 (FlowFuse)](https://dashboard.flowfuse.com/getting-started)
-- Modbus TCP client
-- Network connectivity between the GX device and the Modbus client
+- Victron GX device (Cerbo GX or compatible device).
+- Venus OS with Node-RED support.
+- Node-RED enabled.
+- Node-RED Dashboard 2.0 (FlowFuse Dashboard).
+- Network connectivity between the GX device and the Modbus client.
+
+### Node-RED Dashboard 2.0
+
+The dashboard interface requires **FlowFuse Dashboard (Node-RED Dashboard 2.0)**.
+
+Install the following package:
+
+`@flowfuse/node-red-dashboard`
+
+Installation instructions:
+
+[FlowFuse Dashboard 2.0 – Getting Started](https://dashboard.flowfuse.com/getting-started)
+
+The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Dashboard 1.x nodes.
 
 ## Installation
 
-1. Enable Node-RED on the Victron GX device.
+1. Enable Node-RED on your Victron GX device.
 2. Open the Node-RED editor.
-3. Import the flow JSON from the `flows` directory.
-4. Deploy the flow.
-5. Configure the inverter type:
-   - `2030` for single-phase LV
-   - `2050` for three-phase LV
-6. Allow the telemetry cache to populate.
-7. Connect your Modbus TCP client to the GX device on port `1502`.
+3. Install FlowFuse Dashboard 2.0 if it is not already installed.
+4. Download `victron-solis-modbus.json` from this repository.
+5. Import the JSON file into Node-RED.
+6. Deploy the flow.
+7. Configure the inverter type:
+   - `2030` for single-phase LV.
+   - `2050` for three-phase LV.
+8. Allow the telemetry cache to populate.
+9. Connect your Modbus TCP client to the GX device on port `1502`.
 
-**Important:** Make sure port `1502` is available and reachable from the client network.
+**Important:** Ensure that port `1502` is available and reachable from the client network. Do not expose the Modbus TCP server directly to the public internet.
+
+## Configuration
+
+### Inverter type
+
+The inverter type can be selected through the dashboard.
+
+| Value | Description |
+|---|---|
+| 2030 | Single-phase LV hybrid |
+| 2050 | Three-phase LV hybrid |
+
+The default configuration is `2050`.
+
+The startup configuration resets the inverter type to `2050` after a Node-RED restart. Change the startup inject node if a different default is required.
+
+### Telemetry sources
+
+The proxy uses the following Victron measurements:
+
+- Grid power.
+- AC PV inverter power.
+- DC solar charger power.
+- Lifetime PV energy counters.
+- Battery state of charge.
+- Battery power.
+- Home consumption on L1, L2 and L3.
+- Victron system name for dashboard identification.
+
+PV and lifetime energy sources are optional. Available and fresh measurements are combined.
 
 ## Modbus configuration
 
 | Setting | Value |
 |---|---|
 | Protocol | Modbus TCP |
-| Port | 1502 |
+| TCP port | 1502 |
 | Device emulation | Solis S6-EH3P |
 | Access | Read-only |
 | Holding registers | Function code 03 |
@@ -98,42 +144,95 @@ Function codes 03 and 04 expose the same telemetry for compatibility.
 | 33146–33147 | Home load power |
 | 33149–33150 | Battery power |
 | 33263–33264 | Grid power |
-| 35000 | Inverter type selection |
+| 35000 | Inverter type |
 
-32-bit values use high-word-first register order.
-
-See `docs/register-map.md` for additional details and scaling information.
+For detailed register information, data types and measurement handling, see [register-map.md](register-map.md).
 
 ## Power conventions
 
 The proxy translates Victron power signs to the expected Solis conventions:
 
-- Grid: positive means export, negative means import.
-- Battery: positive means charging, negative means discharging.
-- Battery direction: `0` = charging, `1` = discharging.
+| Measurement | Positive | Negative |
+|---|---|---|
+| Grid power | Export | Import |
+| Battery power | Charging | Discharging |
 
-## Data availability
+Battery direction register:
+
+- `0` = Charging.
+- `1` = Discharging.
+
+## Data handling
 
 Measurements are considered valid only while fresh.
 
-- Missing or stale PV sources are ignored.
-- Available PV sources are combined.
-- Available home-consumption phases are combined.
-- Missing or stale required measurements are marked unavailable internally.
-- Daily PV energy is not calculated or estimated.
+The telemetry cache uses a maximum age of 30 seconds.
+
+### PV power
+
+Total PV power is calculated by adding all available and fresh PV sources:
+
+- AC PV inverter 1.
+- AC PV inverter 2.
+- DC solar charger 1.
+- DC solar charger 2.
+
+Missing or stale sources are ignored. A valid measurement of `0 W` is accepted.
+
+### Lifetime PV energy
+
+Lifetime PV energy is calculated by adding the available AC and DC PV energy counters.
+
+### Daily PV energy
+
+Daily PV energy is not available from the configured Victron telemetry sources.
+
+The proxy deliberately returns `0` instead of estimating daily energy from lifetime counters.
+
+### Home load
+
+Home load is calculated by adding all valid and fresh Victron consumption measurements:
+
+- L1.
+- L2.
+- L3.
+
+Missing or stale phases are ignored.
+
+### Measurement availability
+
+Missing or stale measurements are not treated as valid measurements. Optional PV sources do not invalidate the total PV measurement when other sources are available.
+
+## Data representation
+
+- `UINT16`: Unsigned 16-bit integer.
+- `UINT32`: Unsigned 32-bit integer.
+- `INT32`: Signed 32-bit integer.
+- `ASCII`: ASCII character data.
+
+32-bit values use high-word-first register order.
+
+Register scaling and units should be verified against the intended Solis client implementation.
 
 ## Limitations
 
-This is a compatibility proxy, not an actual Solis inverter.
+This project is a compatibility proxy, not a physical Solis inverter.
 
-Register scaling, client compatibility and device identification should be validated against the intended Modbus client and Solis documentation.
+- Only selected Solis registers are implemented.
+- Function codes 03 and 04 expose the same telemetry for compatibility.
+- Daily PV energy is unavailable.
+- Some identification and status registers contain fixed or synthetic values.
+- Register scaling and client compatibility should be validated against the intended Modbus client and Solis documentation.
+- The implementation does not provide full Solis inverter functionality.
 
-The implementation is provided as-is. Always test it in a non-critical environment before relying on its measurements.
+Always test the implementation in a non-critical environment before relying on its measurements.
 
 ## Project status
 
-Experimental. Developed for Victron GX / Venus OS. Testing is ongoing.
+Experimental.
+
+Developed for Victron GX / Venus OS using Node-RED. Compatibility with different Modbus clients and Solis integrations may vary.
 
 ## License
 
-MIT License (see `LICENSE`).
+This project is intended to be released under the MIT License. See [LICENSE](LICENSE) for details.
