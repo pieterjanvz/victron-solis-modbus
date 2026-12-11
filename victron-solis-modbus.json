@@ -1,0 +1,1180 @@
+[
+  {
+    "id": "df2e119636d035dd",
+    "type": "tab",
+    "label": "Victron → Solis proxy (minimaal)",
+    "disabled": false,
+    "info": "Read-only virtuele Solis S6-EH3P Modbus TCP server (poort 1502). Dagenergie niet beschikbaar."
+  },
+  {
+    "id": "8915781169b57d61",
+    "type": "tcp in",
+    "z": "df2e119636d035dd",
+    "name": "Solis Modbus TCP :1502",
+    "server": "server",
+    "host": "",
+    "port": "1502",
+    "datamode": "stream",
+    "datatype": "buffer",
+    "newline": "",
+    "topic": "modbus",
+    "base64": false,
+    "x": 190,
+    "y": 60,
+    "wires": [
+      [
+        "74feed90cf810544"
+      ]
+    ]
+  },
+  {
+    "id": "74feed90cf810544",
+    "type": "function",
+    "z": "df2e119636d035dd",
+    "name": "Solis Modbus server (FC4/FC3)",
+    "func": "\n// Victron -> virtual Solis S6-EH3P\n// Read-only Modbus TCP server.\n// 2030 = Single-phase LV hybrid (48V)\n// 2050 = Three-phase LV hybrid (48V)\n// No writes are forwarded to Victron.\n\nconst b = Buffer.isBuffer(msg.payload)\n    ? msg.payload\n    : Buffer.from(msg.payload || []);\n\nconst s = msg._session || {};\nconst peer =\n    (s.remoteAddress || s.address || \"peer\") +\n    \":\" +\n    (s.remotePort || s.port || \"unknown\");\n\nlet rx = context.get(\"rx_\" + peer);\n\nif (!Buffer.isBuffer(rx)) {\n    rx = Buffer.alloc(0);\n}\n\nrx = Buffer.concat([rx, b]);\n\nfunction fresh(key, fallback) {\n    const value = Number(flow.get(\"solis_\" + key));\n    const stamp = Number(flow.get(\"solis_ts_\" + key) || 0);\n\n    if (\n        !Number.isFinite(value) ||\n        !stamp ||\n        (Date.now() - stamp) > 30000\n    ) {\n        return fallback;\n    }\n\n    return value;\n}\n\nfunction clampU16(v) {\n    return Math.max(\n        0,\n        Math.min(65535, Math.round(Number(v) || 0))\n    );\n}\n\nfunction u32Words(v) {\n    let n = Math.max(\n        0,\n        Math.min(0xFFFFFFFF, Math.round(Number(v) || 0))\n    );\n\n    return [\n        Math.floor(n / 65536) & 0xFFFF,\n        n & 0xFFFF\n    ];\n}\n\nfunction s32Words(v) {\n    let n = Math.max(\n        -2147483648,\n        Math.min(2147483647, Math.round(Number(v) || 0))\n    );\n\n    if (n < 0) {\n        n = 0x100000000 + n;\n    }\n\n    return [\n        Math.floor(n / 65536) & 0xFFFF,\n        n & 0xFFFF\n    ];\n}\n\n// Selected Solis inverter type.\n// Default: 2050 (three-phase LV).\nconst storedPhaseType = Number(flow.get(\"solis_phase_type\"));\n\nconst phaseType =\n    storedPhaseType === 2030 || storedPhaseType === 2050\n        ? storedPhaseType\n        : 2050;\n\n// Live telemetry\nconst pvW = Math.max(0, fresh(\"pvW\", 0));\n\n// Victron: positive import, negative export.\n// Solis: positive export, negative import.\nconst solisGridW = -fresh(\"gridTotal\", 0);\n\nconst totalEnergyKWh = Math.max(\n    0,\n    fresh(\"totalEnergyKWh\", 0)\n);\n\n// Victron battery:\n// Positive = charging\n// Negative = discharging\n//\n// Solis battery register:\n// Positive = charging\n// Negative = discharging\nconst batteryW = fresh(\"batteryW\", 0);\nconst batteryDischargeW = -batteryW;\n\nconst batterySoc = Math.max(\n    0,\n    Math.min(100, fresh(\"batterySoc\", 0))\n);\n\n// Synthetic serial number.\n// 16 registers = 32 ASCII bytes.\n// This is deliberately not presented as a real inverter serial.\nconst serialBytes = Buffer.alloc(32, 0);\nBuffer.from(\"S2WLSTFAKE001\", \"ascii\").copy(serialBytes, 0);\n\n// Home load: unsigned 32-bit value.\n// 33146 = high word\n// 33147 = low word\nconst homeLoadW = Math.max(\n    0,\n    fresh(\"homeLoadW\", 0)\n);\n\nconst homeLoadWords = u32Words(homeLoadW);\nconst pvWords = u32Words(pvW);\nconst batteryWords = s32Words(batteryW);\nconst gridWords = s32Words(solisGridW);\nconst energyWords = u32Words(totalEnergyKWh);\n\nfunction registerAt(address) {\n\n    // Product model number.\n    // Actual Solis product code is not configured.\n    if (address === 33000) {\n        return 0;\n    }\n\n    // Synthetic serial number: 33004-33019.\n    if (address >= 33004 && address <= 33019) {\n        const i = (address - 33004) * 2;\n\n        return (\n            (serialBytes[i] << 8) |\n            serialBytes[i + 1]\n        );\n    }\n\n    // Lifetime PV energy.\n    if (address === 33029) return energyWords[0];\n    if (address === 33030) return energyWords[1];\n\n    // Daily PV energy unavailable.\n    // Never derive this from lifetime energy.\n    if (address === 33035) return 0;\n\n    // Total PV input power.\n    if (address === 33057) return pvWords[0];\n    if (address === 33058) return pvWords[1];\n\n    // Rated apparent power unavailable.\n    if (address === 33067) return 0;\n\n    // Operating status unavailable.\n    if (address === 33121) return 0;\n\n    // Battery charge/discharge direction.\n    // 0 = charging\n    // 1 = discharging\n    if (address === 33135) {\n        return batteryDischargeW > 0 ? 1 : 0;\n    }\n\n    // Battery 1 SOC.\n    if (address === 33139) {\n        return clampU16(batterySoc);\n    }\n\n    // Grid load power / home load.\n    // 33146 = high word\n    // 33147 = low word\n    if (address === 33146) return homeLoadWords[0];\n    if (address === 33147) return homeLoadWords[1];\n\n    // Battery 1 real-time power.\n    // Signed 32-bit value.\n    if (address === 33149) return batteryWords[0];\n    if (address === 33150) return batteryWords[1];\n\n    // Grid meter total active power.\n    // Signed 32-bit value.\n    if (address === 33263) return gridWords[0];\n    if (address === 33264) return gridWords[1];\n\n    // Unavailable / unsupported registers.\n    if (\n        (address >= 33136 && address <= 33145) ||\n        address === 33148 ||\n        address === 33245 ||\n        address === 34351 ||\n        address === 34393 ||\n        address === 34502 ||\n        address === 34503\n    ) {\n        return 0;\n    }\n\n    // Selected inverter type:\n    // 2030 = Single-phase LV\n    // 2050 = Three-phase LV\n    if (address === 35000) {\n        return phaseType;\n    }\n\n    // Unknown registers return zero.\n    return 0;\n}\n\nfunction exceptionPdu(fc, code) {\n    return Buffer.from([fc | 0x80, code]);\n}\n\nfunction logRequest(fc, start, qty) {\n    const now = Date.now();\n\n    let lg = flow.get(\"solis_reqlog\");\n\n    if (\n        !lg ||\n        typeof lg !== \"object\" ||\n        !lg.ranges\n    ) {\n        lg = {\n            since: now,\n            total: 0,\n            dropped: 0,\n            ranges: {}\n        };\n    }\n\n    if (!lg.since) {\n        lg.since = now;\n    }\n\n    const end = start + qty - 1;\n    const key = fc + \":\" + start + \"-\" + end;\n\n    let r = lg.ranges[key];\n\n    if (!r && Object.keys(lg.ranges).length < 40) {\n        r = lg.ranges[key] = {\n            fc,\n            start,\n            end,\n            count: 0,\n            last: 0\n        };\n    }\n\n    if (r) {\n        r.count++;\n        r.last = now;\n    } else {\n        lg.dropped = (lg.dropped || 0) + 1;\n    }\n\n    lg.total++;\n\n    flow.set(\"solis_reqlog\", lg);\n}\n\nfunction buildResponse(request) {\n    const tid = request.readUInt16BE(0);\n    const pid = request.readUInt16BE(2);\n    const unit = request[6];\n    const fc = request[7];\n\n    const pduIn = request.subarray(7);\n\n    let pdu;\n\n    if (pid !== 0 || pduIn.length < 1) {\n        return null;\n    }\n\n    // Read Input Registers / Read Holding Registers.\n    if (fc === 4 || fc === 3) {\n\n        if (pduIn.length < 5) {\n            pdu = exceptionPdu(fc, 3);\n        } else {\n            const start = pduIn.readUInt16BE(1);\n            const qty = pduIn.readUInt16BE(3);\n\n            if (\n                qty < 1 ||\n                qty > 125 ||\n                start + qty > 65536\n            ) {\n                pdu = exceptionPdu(fc, 3);\n            } else {\n                logRequest(fc, start, qty);\n\n                pdu = Buffer.alloc(2 + qty * 2);\n                pdu[0] = fc;\n                pdu[1] = qty * 2;\n\n                // FC3 and FC4 expose the same read-only\n                // telemetry for client compatibility.\n                for (let i = 0; i < qty; i++) {\n                    pdu.writeUInt16BE(\n                        clampU16(registerAt(start + i)),\n                        2 + i * 2\n                    );\n                }\n            }\n        }\n\n    // Read Coils / Read Discrete Inputs.\n    } else if (fc === 1 || fc === 2) {\n\n        if (pduIn.length < 5) {\n            pdu = exceptionPdu(fc, 3);\n        } else {\n            const start = pduIn.readUInt16BE(1);\n            const qty = pduIn.readUInt16BE(3);\n\n            if (\n                qty < 1 ||\n                qty > 2000 ||\n                start + qty > 65536\n            ) {\n                pdu = exceptionPdu(fc, 3);\n            } else {\n                pdu = Buffer.from([\n                    fc,\n                    Math.ceil(qty / 8),\n                    ...new Array(Math.ceil(qty / 8)).fill(0)\n                ]);\n            }\n        }\n\n    // Diagnostics: echo request.\n    } else if (fc === 8) {\n\n        pdu = Buffer.from(pduIn);\n\n    // Report Slave ID.\n    } else if (fc === 17) {\n\n        const id = Buffer.from(\"Solis S6-EH3P\", \"ascii\");\n\n        pdu = Buffer.concat([\n            Buffer.from([17, id.length + 1]),\n            id,\n            Buffer.from([0xFF])\n        ]);\n\n    // Read Device Identification.\n    } else if (\n        fc === 43 &&\n        pduIn.length >= 4 &&\n        pduIn[1] === 14\n    ) {\n\n        const objects = [\n            [0, Buffer.from(\"Ginlong\", \"ascii\")],\n            [1, Buffer.from(\"Solis S6-EH3P\", \"ascii\")],\n            [2, Buffer.from(\"1.0\", \"ascii\")]\n        ];\n\n        const parts = [\n            Buffer.from([43, 14, 1, 1, 0, 0, objects.length])\n        ];\n\n        for (const [id, value] of objects) {\n            parts.push(\n                Buffer.from([id, value.length]),\n                value\n            );\n        }\n\n        pdu = Buffer.concat(parts);\n\n    } else {\n\n        // Read-only: reject all write functions.\n        pdu = exceptionPdu(fc, 1);\n    }\n\n    const out = Buffer.alloc(7 + pdu.length);\n\n    out.writeUInt16BE(tid, 0);\n    out.writeUInt16BE(0, 2);\n    out.writeUInt16BE(1 + pdu.length, 4);\n    out[6] = unit;\n\n    pdu.copy(out, 7);\n\n    return out;\n}\n\n// Process incoming Modbus TCP frames.\nconst replies = [];\n\nwhile (rx.length >= 7) {\n    const protocolId = rx.readUInt16BE(2);\n    const length = rx.readUInt16BE(4);\n\n    if (\n        protocolId !== 0 ||\n        length < 2 ||\n        length > 254\n    ) {\n        rx = rx.subarray(1);\n        continue;\n    }\n\n    const frameLength = 6 + length;\n\n    if (rx.length < frameLength) {\n        break;\n    }\n\n    const frame = rx.subarray(0, frameLength);\n\n    rx = rx.subarray(frameLength);\n\n    const response = buildResponse(frame);\n\n    if (response) {\n        const outMsg = {\n            payload: response\n        };\n\n        if (msg._session) {\n            outMsg._session = msg._session;\n        }\n\n        replies.push(outMsg);\n    }\n}\n\n// An incomplete valid frame can be at most 259 bytes.\nif (rx.length > 260) {\n    rx = Buffer.alloc(0);\n\n    node.warn(\n        \"Invalid or oversized Modbus buffer from \" + peer\n    );\n}\n\ncontext.set(\"rx_\" + peer, rx);\n\nif (replies.length) {\n    node.status({\n        fill: \"green\",\n        shape: \"dot\",\n        text: \"Modbus replies: \" + replies.length +\n            \" | Type: \" + phaseType\n    });\n}\n\nreturn [replies];\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 510,
+    "y": 60,
+    "wires": [
+      [
+        "37c6ace3840e9717"
+      ]
+    ]
+  },
+  {
+    "id": "37c6ace3840e9717",
+    "type": "tcp out",
+    "z": "df2e119636d035dd",
+    "name": "Reply to Tibber client",
+    "host": "",
+    "port": "",
+    "beserver": "reply",
+    "base64": false,
+    "end": false,
+    "x": 810,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "bd010beb9a1d19c8",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.grid/30",
+    "path": "/Ac/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.grid/30",
+      "name": "EM540 Grid (30)"
+    },
+    "pathObj": {
+      "path": "/Ac/Power",
+      "name": "/Ac/Power",
+      "type": "number",
+      "value": 14.100000000000001
+    },
+    "name": "Grid power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 240,
+    "wires": [
+      [
+        "42d5525617f7c150"
+      ]
+    ]
+  },
+  {
+    "id": "42d5525617f7c150",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag gridTotal",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "gridTotal",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 240,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "0d9587b5dbaa272a",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.pvinverter/20",
+    "path": "/Ac/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.pvinverter/20",
+      "name": "PV inverter AC 1 (20)"
+    },
+    "pathObj": {
+      "path": "/Ac/Power",
+      "name": "/Ac/Power",
+      "type": "number"
+    },
+    "name": "PV AC 1 power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 390,
+    "wires": [
+      [
+        "ef7706a17422414d"
+      ]
+    ]
+  },
+  {
+    "id": "ef7706a17422414d",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag pvAC1",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "pvAC1",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 390,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "3feba5b94e0245ba",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.pvinverter/21",
+    "path": "/Ac/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.pvinverter/21",
+      "name": "SolarEdge Zuid (21)"
+    },
+    "pathObj": {
+      "path": "/Ac/Power",
+      "name": "/Ac/Power",
+      "type": "number",
+      "value": 7145
+    },
+    "name": "PV AC 2 power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 440,
+    "wires": [
+      [
+        "5e59965f5cfdfdd3"
+      ]
+    ]
+  },
+  {
+    "id": "5e59965f5cfdfdd3",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag pvAC2",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "pvAC2",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 440,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "a60c1a2b08b75448",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.solarcharger/277",
+    "path": "/Yield/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.solarcharger/277",
+      "name": "SmartSolar MPPT DC 1 (277)"
+    },
+    "pathObj": {
+      "path": "/Yield/Power",
+      "name": "/Yield/Power",
+      "type": "number"
+    },
+    "name": "PV DC 1 power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 490,
+    "wires": [
+      [
+        "18ba6e8350bf6c14"
+      ]
+    ]
+  },
+  {
+    "id": "18ba6e8350bf6c14",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag pvDC1",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "pvDC1",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 490,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "d2babff0dca43a08",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.solarcharger/278",
+    "path": "/Yield/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.solarcharger/278",
+      "name": "SmartSolar MPPT DC 2 (278)"
+    },
+    "pathObj": {
+      "path": "/Yield/Power",
+      "name": "/Yield/Power",
+      "type": "number"
+    },
+    "name": "PV DC 2 power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 540,
+    "wires": [
+      [
+        "887f19192120e3f0"
+      ]
+    ]
+  },
+  {
+    "id": "887f19192120e3f0",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag pvDC2",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "pvDC2",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 540,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "22f4b5d33c39d9b7",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.pvinverter/20",
+    "path": "/Ac/Energy/Forward",
+    "serviceObj": {
+      "service": "com.victronenergy.pvinverter/20",
+      "name": "PV inverter AC 1 (20)"
+    },
+    "pathObj": {
+      "path": "/Ac/Energy/Forward",
+      "name": "/Ac/Energy/Forward",
+      "type": "number"
+    },
+    "name": "PV AC 1 total energy",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 590,
+    "wires": [
+      [
+        "706b61dac261f5ee"
+      ]
+    ]
+  },
+  {
+    "id": "706b61dac261f5ee",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag energyAC1",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "energyAC1",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 590,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "870848591c49900a",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.pvinverter/21",
+    "path": "/Ac/Energy/Forward",
+    "serviceObj": {
+      "service": "com.victronenergy.pvinverter/21",
+      "name": "SolarEdge Zuid (21)"
+    },
+    "pathObj": {
+      "path": "/Ac/Energy/Forward",
+      "name": "/Ac/Energy/Forward",
+      "type": "number",
+      "value": 110634.88
+    },
+    "name": "PV AC 2 total energy",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 640,
+    "wires": [
+      [
+        "fb3b61164fc92949"
+      ]
+    ]
+  },
+  {
+    "id": "fb3b61164fc92949",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag energyAC2",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "energyAC2",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 640,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "0c4624c863e5b66b",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.solarcharger/277",
+    "path": "/Yield/System",
+    "serviceObj": {
+      "service": "com.victronenergy.solarcharger/277",
+      "name": "SmartSolar MPPT DC 1 (277)"
+    },
+    "pathObj": {
+      "path": "/Yield/System",
+      "name": "/Yield/System",
+      "type": "number"
+    },
+    "name": "PV DC 1 total energy",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 690,
+    "wires": [
+      [
+        "e39342145b9d0542"
+      ]
+    ]
+  },
+  {
+    "id": "e39342145b9d0542",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag energyDC1",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "energyDC1",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 690,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "65af0a560df143dd",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.solarcharger/278",
+    "path": "/Yield/System",
+    "serviceObj": {
+      "service": "com.victronenergy.solarcharger/278",
+      "name": "SmartSolar MPPT DC 2 (278)"
+    },
+    "pathObj": {
+      "path": "/Yield/System",
+      "name": "/Yield/System",
+      "type": "number"
+    },
+    "name": "PV DC 2 total energy",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 740,
+    "wires": [
+      [
+        "74378655df2184d8"
+      ]
+    ]
+  },
+  {
+    "id": "74378655df2184d8",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag energyDC2",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "energyDC2",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 740,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "ab7576fb10675033",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.system",
+    "path": "/Dc/Battery/Soc",
+    "serviceObj": {
+      "service": "com.victronenergy.system",
+      "name": "System"
+    },
+    "pathObj": {
+      "path": "/Dc/Battery/Soc",
+      "name": "/Dc/Battery/Soc",
+      "type": "number"
+    },
+    "name": "Battery SOC",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 340,
+    "wires": [
+      [
+        "c46110c470c7a17b"
+      ]
+    ]
+  },
+  {
+    "id": "c46110c470c7a17b",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag batterySoc",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "batterySoc",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 340,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "9aa3cc40ea06695a",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.battery/512",
+    "path": "/Dc/0/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.battery/512",
+      "name": "JK-BMS (512)"
+    },
+    "pathObj": {
+      "path": "/Dc/0/Power",
+      "name": "/Dc/0/Power",
+      "type": "number"
+    },
+    "name": "Battery DC power",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 290,
+    "wires": [
+      [
+        "1a6c1491627adfbf"
+      ]
+    ]
+  },
+  {
+    "id": "1a6c1491627adfbf",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag batteryW",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "batteryW",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 290,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "4048aa356259bc18",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.system",
+    "path": "/Ac/Consumption/L1/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.system",
+      "name": "System"
+    },
+    "pathObj": {
+      "path": "/Ac/Consumption/L1/Power",
+      "name": "/Ac/Consumption/L1/Power",
+      "type": "number"
+    },
+    "name": "Consumption power L1",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 790,
+    "wires": [
+      [
+        "5cbc406346367105"
+      ]
+    ]
+  },
+  {
+    "id": "5cbc406346367105",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag ConsumL1",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "ConsumL1",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 790,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "31706d3eec72e3fd",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.system",
+    "path": "/Ac/Consumption/L2/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.system",
+      "name": "System"
+    },
+    "pathObj": {
+      "path": "/Ac/Consumption/L2/Power",
+      "name": "/Ac/Consumption/L2/Power",
+      "type": "number"
+    },
+    "name": "Consumption power L2",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 840,
+    "wires": [
+      [
+        "318ac160c314ab35"
+      ]
+    ]
+  },
+  {
+    "id": "318ac160c314ab35",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag ConsumL2",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "ConsumL2",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 840,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "5c5d6e4b0013b579",
+    "type": "victron-input-custom",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.system",
+    "path": "/Ac/Consumption/L3/Power",
+    "serviceObj": {
+      "service": "com.victronenergy.system",
+      "name": "System"
+    },
+    "pathObj": {
+      "path": "/Ac/Consumption/L3/Power",
+      "name": "/Ac/Consumption/L3/Power",
+      "type": "number"
+    },
+    "name": "Consumption power L3",
+    "onlyChanges": false,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "",
+    "outputFalse": "",
+    "debounce": "",
+    "x": 170,
+    "y": 890,
+    "wires": [
+      [
+        "68e5637e433f527a"
+      ]
+    ]
+  },
+  {
+    "id": "68e5637e433f527a",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag ConsumL3",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "ConsumL3",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 470,
+    "y": 890,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "c3933269f5dbc11b",
+    "type": "function",
+    "z": "df2e119636d035dd",
+    "name": "Cache + afgeleide waarden",
+    "func": "\n// Cache + derived values for the Solis Modbus proxy\nconst MAX_AGE = 30000;\n\nconst KEYS = [\n    \"gridTotal\", \"batteryW\", \"batterySoc\",\n    \"pvAC1\", \"pvAC2\", \"pvDC1\", \"pvDC2\",\n    \"energyAC1\", \"energyAC2\", \"energyDC1\", \"energyDC2\",\n    \"ConsumL1\", \"ConsumL2\", \"ConsumL3\"\n];\n\nconst now = Date.now();\nconst raw = context.get(\"raw\") || {};\n\n// Store the Victron system name as a string.\nif (msg.topic === \"systemname\") {\n    const value = msg.payload && typeof msg.payload === \"object\"\n        ? msg.payload.value\n        : msg.payload;\n\n    const name = String(value ?? \"\").trim();\n\n    if (name) {\n        flow.set(\"solis_systemname\", name);\n    }\n\n    return null;\n}\n\n// Store numeric telemetry.\nif (KEYS.includes(msg.topic)) {\n    let v = msg.payload;\n\n    if (v !== null && typeof v === \"object\") {\n        v = v.value;\n    }\n\n    if (\n        v !== null &&\n        v !== undefined &&\n        v !== \"\" &&\n        Number.isFinite(Number(v))\n    ) {\n        raw[msg.topic] = {\n            value: Number(v),\n            ts: now\n        };\n\n        context.set(\"raw\", raw);\n    }\n}\n\nconst get = k => {\n    const e = raw[k];\n    return e && (now - e.ts) <= MAX_AGE ? e : null;\n};\n\nfunction sum(keys, needAll) {\n    const list = keys.map(get);\n    const ok = list.filter(Boolean);\n\n    if (needAll ? ok.length !== keys.length : ok.length === 0) {\n        return null;\n    }\n\n    return {\n        value: ok.reduce((a, e) => a + e.value, 0),\n        ts: Math.min(...ok.map(e => e.ts))\n    };\n}\n\nfunction publish(name, e) {\n    if (e) {\n        flow.set(\"solis_\" + name, e.value);\n    }\n\n    flow.set(\"solis_ts_\" + name, e ? e.ts : 0);\n}\n\npublish(\"gridTotal\", get(\"gridTotal\"));\npublish(\"batteryW\", get(\"batteryW\"));\npublish(\"batterySoc\", get(\"batterySoc\"));\n\n// Optional PV sources: missing or stale sources are ignored.\npublish(\n    \"pvW\",\n    sum([\"pvAC1\", \"pvAC2\", \"pvDC1\", \"pvDC2\"], false)\n);\n\n// Optional lifetime energy sources.\npublish(\n    \"totalEnergyKWh\",\n    sum([\"energyAC1\", \"energyAC2\", \"energyDC1\", \"energyDC2\"], false)\n);\n\n// Home load: sum all valid, fresh phase measurements.\nconst load = sum(\n    [\"ConsumL1\", \"ConsumL2\", \"ConsumL3\"],\n    false\n);\n\npublish(\n    \"homeLoadW\",\n    load && {\n        value: Math.max(0, load.value),\n        ts: load.ts\n    }\n);\n\n// Solis phase type: 2030 = single-phase, 2050 = three-phase.\nconst phaseType = Number(flow.get(\"solis_phase_type\"));\n\nif (phaseType !== 2030 && phaseType !== 2050) {\n    flow.set(\"solis_phase_type\", 2050);\n}\n\nreturn null;\n",
+    "outputs": 0,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 800,
+    "y": 480,
+    "wires": []
+  },
+  {
+    "id": "300ee31af7c5c4d2",
+    "type": "inject",
+    "z": "df2e119636d035dd",
+    "name": "Dashboard verversen (2 s)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "2",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "1",
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 200,
+    "y": 140,
+    "wires": [
+      [
+        "7f32ea9e4524ab3b"
+      ]
+    ]
+  },
+  {
+    "id": "7f32ea9e4524ab3b",
+    "type": "function",
+    "z": "df2e119636d035dd",
+    "name": "Lees waarden voor dashboard",
+    "func": "\n// Read values for the Solis proxy dashboard\nconst now = Date.now();\nconst MAX_AGE = 30000;\n\nconst keys = [\n    \"pvW\",\n    \"gridTotal\",\n    \"batteryW\",\n    \"batterySoc\",\n    \"homeLoadW\",\n    \"totalEnergyKWh\"\n];\n\nconst p = {};\n\np.systemName = String(\n    flow.get(\"solis_systemname\") || \"Victron GX\"\n);\n\np.phaseType = Number(flow.get(\"solis_phase_type\")) === 2030\n    ? 2030\n    : 2050;\n\n// Read cached telemetry and calculate freshness.\nfor (const k of keys) {\n    const raw = flow.get(\"solis_\" + k);\n    const ts = Number(flow.get(\"solis_ts_\" + k) || 0);\n\n    const ok =\n        ts > 0 &&\n        raw !== undefined &&\n        raw !== null &&\n        Number.isFinite(Number(raw)) &&\n        (now - ts) <= MAX_AGE;\n\n    p[k] = {\n        value: ok ? Number(raw) : null,\n        fresh: ok,\n        age: ts > 0 ? Math.max(0, now - ts) : null\n    };\n}\n\n// Only required telemetry determines the overall status.\n// PV and lifetime energy are optional.\np.allFresh = [\n    \"gridTotal\",\n    \"batteryW\",\n    \"batterySoc\",\n    \"homeLoadW\"\n].every(k => p[k].fresh);\n\np.updatedAt = new Date(now).toLocaleTimeString(\"en-GB\");\n\n// Build values exposed in the Modbus register table.\nconst value = k => p[k].fresh ? p[k].value : null;\n\nconst pvW = value(\"pvW\");\nconst gridW = value(\"gridTotal\");\nconst batW = value(\"batteryW\");\nconst soc = value(\"batterySoc\");\nconst homeLoadW = value(\"homeLoadW\");\nconst energyKWh = value(\"totalEnergyKWh\");\n\nconst round = v =>\n    v === null ? null : Math.round(v);\n\np.reg = {\n    pvW: round(pvW),\n    direction: batW === null ? null : (batW < 0 ? 1 : 0),\n    soc: round(soc),\n    homeLoadW: round(homeLoadW === null ? null : Math.max(0, homeLoadW)),\n    batteryW: round(batW),\n    gridW: round(gridW === null ? null : -gridW),\n    energyKWh: energyKWh === null ? null : Math.round(energyKWh),\n    energyTenth: energyKWh === null ? null : Math.round(energyKWh * 10),\n    dailyTenth: null\n};\n\n// Read Modbus request log.\nconst reqlog = flow.get(\"solis_reqlog\") || {\n    since: 0,\n    total: 0,\n    dropped: 0,\n    ranges: []\n};\n\n// Registers monitored by the dashboard.\n// Each range is inclusive.\nconst REGS = [\n    [33004, 33018],\n    [33029, 33030],\n    [33057, 33058],\n    [33067, 33067],\n    [33121, 33121],\n    [33135, 33135],\n    [33139, 33139],\n    [33147, 33147],\n    [33149, 33150],\n    [33245, 33245],\n    [33263, 33264],\n    [34351, 34351],\n    [34391, 34392],\n    [34393, 34393],\n    [34502, 34503],\n    [34621, 34622],\n    [35000, 35000]\n];\n\nconst reads = {};\n\nfor (const [a, b] of REGS) {\n    let n3 = 0;\n    let n4 = 0;\n    let hit = false;\n    let last = null;\n\n    for (const r of (reqlog.ranges || [])) {\n        // Count requests that overlap this register range.\n        if (r.start <= b && r.end >= a) {\n            const count = Number(r.count) || 0;\n\n            if (Number(r.fc) === 3) n3 += count;\n            if (Number(r.fc) === 4) n4 += count;\n\n            hit = true;\n\n            if (r.last && (!last || r.last > last)) {\n                last = r.last;\n            }\n        }\n    }\n\n    const key = a === b ? String(a) : `${a}–${b}`;\n\n    reads[key] = {\n        n3: n3 % 256,\n        n4: n4 % 256,\n        hit,\n        last\n    };\n}\n\n// Format request ranges for the dashboard.\nconst ranges = (reqlog.ranges || [])\n    .map(r => ({\n        fc: r.fc,\n        start: r.start,\n        end: r.end,\n        count: (Number(r.count) || 0) % 256,\n        last: r.last\n            ? new Date(r.last).toLocaleTimeString(\"en-GB\")\n            : \"—\",\n        _last: r.last || 0\n    }))\n    .sort((a, b) => b._last - a._last)\n    .map(({ _last, ...r }) => r);\n\np.log = {\n    since: reqlog.since\n        ? new Date(reqlog.since).toLocaleTimeString(\"en-GB\")\n        : \"\",\n    total: Number(reqlog.total) || 0,\n    dropped: Number(reqlog.dropped) || 0,\n    ranges,\n    reads\n};\n\nmsg.payload = p;\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 520,
+    "y": 140,
+    "wires": [
+      [
+        "10bcd37d760d2cdc"
+      ]
+    ]
+  },
+  {
+    "id": "10bcd37d760d2cdc",
+    "type": "ui-template",
+    "z": "df2e119636d035dd",
+    "group": "64e0dba3f2e54eb8",
+    "page": "",
+    "ui": "",
+    "name": "Live dashboard",
+    "order": 3,
+    "width": "12",
+    "height": "22",
+    "head": "",
+    "format": "\n<template>\n<div class=\"sd\" v-if=\"msg && msg.payload\">\n  <div class=\"top\">\n    <div>\n      <b>Victron → Solis proxy</b>\n      <div class=\"system-name\">{{ p.systemName || 'Victron GX' }}</div>\n    </div>\n\n    <div class=\"topright\">\n      <span class=\"phase\">\n        {{ p.phaseType === 2030 ? '2030 · Single-phase LV' : '2050 · Three-phase LV' }}\n      </span>\n      <span :class=\"['pill',p.allFresh?'ok':'warn']\">\n        {{p.allFresh?'LIVE':'STALE DATA'}}\n      </span>\n    </div>\n  </div>\n\n  <div class=\"panel selector\">\n    <label for=\"phaseType\">Solis inverter type</label>\n    <select\n      id=\"phaseType\"\n      :value=\"p.phaseType || 2050\"\n      @change=\"setPhase($event.target.value)\"\n    >\n      <option :value=\"2030\">2030 - Single-phase LV (48V)</option>\n      <option :value=\"2050\">2050 - Three-phase LV (48V)</option>\n    </select>\n    <div class=\"note\">Changes the inverter type reported in Modbus register 35000.</div>\n  </div>\n\n  <div class=\"tiles\">\n    <div class=\"tile\" v-for=\"t in tiles\" :key=\"t.label\">\n      <div class=\"lbl\">{{t.label}}</div>\n      <div class=\"num\">{{t.value}} <small>{{t.unit}}</small></div>\n      <div class=\"sub\">{{t.sub}}</div>\n    </div>\n  </div>\n\n  <div class=\"panel\">\n    <b>Values exposed to Solis / Tibber</b>\n    <div class=\"tablewrap\">\n      <table>\n        <thead>\n          <tr>\n            <th>Register</th>\n            <th>Name</th>\n            <th>Value</th>\n            <th>FC4</th>\n            <th>FC3</th>\n            <th>Last request</th>\n          </tr>\n        </thead>\n        <tbody>\n          <tr v-for=\"r in regs\" :key=\"r.addr\" :class=\"{unread:!r.hit}\">\n            <td>{{r.addr}}</td>\n            <td>{{r.name}}</td>\n            <td>{{r.val}}</td>\n            <td>{{r.n4}}</td>\n            <td>{{r.n3}}</td>\n            <td>{{r.last||'—'}}</td>\n          </tr>\n        </tbody>\n      </table>\n    </div>\n    <div class=\"note\">\n      Counters wrap at 255 and then restart at 0.\n      FC3 and FC4 expose the same telemetry for compatibility.\n      Daily energy is unavailable and remains zero.\n    </div>\n  </div>\n\n  <div class=\"panel\">\n    <b>Requested register ranges</b>\n    <span class=\"muted\">\n      · {{log.total}} requests {{log.since?'since '+log.since:''}}\n    </span>\n\n    <div class=\"tablewrap\" v-if=\"log.ranges.length\">\n      <table>\n        <thead>\n          <tr>\n            <th>FC</th>\n            <th>Registers</th>\n            <th>Count</th>\n            <th>Last request</th>\n          </tr>\n        </thead>\n        <tbody>\n          <tr v-for=\"r in log.ranges\" :key=\"r.fc+'-'+r.start+'-'+r.end\">\n            <td>{{r.fc}}</td>\n            <td>{{r.start}}–{{r.end}}</td>\n            <td>{{r.count}}</td>\n            <td>{{r.last}}</td>\n          </tr>\n        </tbody>\n      </table>\n    </div>\n\n    <div class=\"note\" v-else>No requests received yet.</div>\n\n    <div class=\"note\" v-if=\"log.dropped\">\n      Not logged (more than 40 unique ranges): {{log.dropped}}\n    </div>\n  </div>\n\n  <div class=\"foot\">\n    Updated {{p.updatedAt}} · green = fresh data (≤ 30 s)\n  </div>\n</div>\n</template>\n\n<script>\nexport default {\n  computed: {\n    p() {\n      return this.msg?.payload || {};\n    },\n\n    log() {\n      return this.p.log || {\n        total: 0,\n        ranges: [],\n        reads: {}\n      };\n    },\n\n    tiles() {\n      const p = this.p;\n\n      const f = (o, abs = false) =>\n        !o || o.value === null\n          ? '—'\n          : Math.round(abs ? Math.abs(o.value) : o.value)\n              .toLocaleString('en-GB');\n\n      return [\n        {\n          label: 'Solar PV',\n          value: f(p.pvW),\n          unit: 'W',\n          sub: 'Total PV power'\n        },\n        {\n          label: 'Grid',\n          value: f(p.gridTotal, true),\n          unit: 'W',\n          sub: p.gridTotal?.value === null\n            ? 'No data'\n            : (p.gridTotal?.value >= 0 ? 'Import' : 'Export')\n        },\n        {\n          label: 'Battery',\n          value: f(p.batteryW, true),\n          unit: 'W',\n          sub: p.batteryW?.value === null\n            ? 'No data'\n            : (\n                Math.abs(p.batteryW.value) < 20\n                  ? 'Standby'\n                  : (p.batteryW.value > 0 ? 'Charging' : 'Discharging')\n              )\n        },\n        {\n          label: 'Battery SOC',\n          value: f(p.batterySoc),\n          unit: '%',\n          sub: 'State of charge'\n        },\n        {\n          label: 'Home load',\n          value: f(p.homeLoadW),\n          unit: 'W',\n          sub: 'Total consumption'\n        },\n        {\n          label: 'PV energy',\n          value: f(p.totalEnergyKWh),\n          unit: 'kWh',\n          sub: 'Lifetime'\n        }\n      ];\n    },\n\n    regs() {\n      const r = this.p.reg || {};\n      const reads = this.log.reads || {};\n\n      const n = v =>\n        v == null\n          ? '—'\n          : Math.round(v).toLocaleString('en-GB');\n\n      const sg = v =>\n        v == null\n          ? '—'\n          : (v > 0 ? '+' : '') +\n            Math.round(v).toLocaleString('en-GB');\n\n      const rows = [\n        ['33000', 'Product model number', 'Unavailable (0)'],\n        ['33004–33019', 'Serial number', 'Synthetic ID'],\n        ['33029–33030', 'Lifetime PV energy', n(r.energyKWh) + ' kWh'],\n        ['33035', 'Daily PV energy', 'Unavailable (0)'],\n        ['33057–33058', 'PV power', n(r.pvW) + ' W'],\n        ['33067', 'Rated apparent power', 'Unavailable (0)'],\n        ['33121', 'Operating status', 'Unavailable (0)'],\n        ['33135', 'Battery direction', r.direction === 1 ? 'Discharging' : 'Charging'],\n        ['33139', 'Battery SOC', n(r.soc) + '%'],\n        ['33146–33147', 'Home load', n(r.homeLoadW) + ' W'],\n        ['33149–33150', 'Battery power', sg(r.batteryW) + ' W'],\n        ['33245', 'Unavailable register', '0'],\n        ['33263–33264', 'Grid power', sg(r.gridW) + ' W'],\n        ['34351', 'Unavailable register', '0'],\n        ['34393', 'Unavailable register', '0'],\n        ['34502–34503', 'Unavailable registers', '0'],\n        ['35000', 'Inverter type', String(this.p.phaseType || 2050)]\n      ];\n\n      return rows.map(x => {\n        const q = reads[x[0]] || {};\n\n        return {\n          addr: x[0],\n          name: x[1],\n          val: x[2],\n          n4: q.n4 || 0,\n          n3: q.n3 || 0,\n          hit: !!q.hit,\n          last: q.last\n        };\n      });\n    }\n  },\n\n  methods: {\n    setPhase(value) {\n      const phase = Number(value);\n\n      if (phase !== 2030 && phase !== 2050) {\n        return;\n      }\n\n      this.send({\n        topic: 'solis_phase_type',\n        payload: phase\n      });\n    }\n  }\n};\n</script>\n\n<style>\n.sd {\n  font-family: Roboto, Arial, sans-serif;\n  color: #1d2939;\n  padding: 4px;\n}\n\n.top {\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin: 2px 2px 14px;\n  font-size: 18px;\n}\n\n.system-name {\n  font-size: 12px;\n  color: #667085;\n  margin-top: 3px;\n  font-weight: 400;\n}\n\n.topright {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.phase {\n  font-size: 11px;\n  font-weight: 700;\n  color: #475467;\n}\n\n.pill {\n  font-size: 11px;\n  font-weight: 800;\n  padding: 6px 11px;\n  border-radius: 20px;\n}\n\n.pill.ok {\n  background: #e8f7ee;\n  color: #137547;\n}\n\n.pill.warn {\n  background: #fff3dc;\n  color: #9a5b00;\n}\n\n.tiles {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 12px;\n}\n\n.tile, .panel {\n  background: #fff;\n  border: 1px solid #e4e9f0;\n  border-radius: 12px;\n  padding: 14px;\n}\n\n.selector label {\n  display: block;\n  font-size: 12px;\n  font-weight: 700;\n  margin-bottom: 8px;\n}\n\n.selector select {\n  width: 100%;\n  max-width: 420px;\n  padding: 10px;\n  font-size: 14px;\n  border: 1px solid #d0d5dd;\n  border-radius: 7px;\n  background: #fff;\n  color: #1d2939;\n}\n\n.lbl, .sub, .muted, .note, .foot {\n  font-size: 11px;\n  color: #667085;\n}\n\n.num {\n  font-size: 26px;\n  font-weight: 750;\n}\n\n.num small {\n  font-size: 12px;\n  color: #667085;\n  font-weight: 500;\n}\n\n.sub {\n  margin-top: 4px;\n}\n\n.panel {\n  margin-top: 12px;\n}\n\n.tablewrap {\n  overflow-x: auto;\n  margin-top: 8px;\n}\n\ntable {\n  width: 100%;\n  border-collapse: collapse;\n  font-size: 12px;\n  min-width: 480px;\n}\n\nth, td {\n  text-align: right;\n  padding: 7px 8px;\n  border-bottom: 1px solid #edf0f3;\n  white-space: nowrap;\n}\n\nth:nth-child(-n+3),\ntd:nth-child(-n+3) {\n  text-align: left;\n}\n\nth {\n  color: #667085;\n}\n\n.unread td {\n  color: #98a2b3;\n}\n\n.note {\n  margin-top: 10px;\n}\n\n.foot {\n  text-align: right;\n  margin-top: 10px;\n}\n\n@media(max-width:700px) {\n  .tiles {\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n</style>\n",
+    "storeOutMessages": true,
+    "passthru": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 800,
+    "y": 140,
+    "wires": [
+      [
+        "4227c30d9b9f81d2"
+      ]
+    ]
+  },
+  {
+    "id": "11072d5bcf1d6832",
+    "type": "function",
+    "z": "df2e119636d035dd",
+    "name": "// 2030 = Single-phase LV hybrid // 2050 = Three-phase LV hybrid",
+    "func": "// Set Solis inverter type\n// 2030 = Single-phase LV hybrid\n// 2050 = Three-phase LV hybrid\n\nconst value = Number(msg.payload);\n\nif (value !== 2030 && value !== 2050) {\n    node.warn(\"Invalid Solis phase type: \" + msg.payload);\n    return null;\n}\n\nflow.set(\"solis_phase_type\", value);\n\nnode.status({\n    fill: \"green\",\n    shape: \"dot\",\n    text: value === 2030\n        ? \"2030 - Single-phase LV\"\n        : \"2050 - Three-phase LV\"\n});\n\nmsg.payload = value;\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1060,
+    "y": 240,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "334380e5fc90760c",
+    "type": "inject",
+    "z": "df2e119636d035dd",
+    "name": "2030 for 1f , 2050 for 3f (Edit this node for correct setting after reboot)",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "2050",
+    "payloadType": "num",
+    "x": 610,
+    "y": 180,
+    "wires": [
+      [
+        "11072d5bcf1d6832"
+      ]
+    ]
+  },
+  {
+    "id": "4227c30d9b9f81d2",
+    "type": "function",
+    "z": "df2e119636d035dd",
+    "name": "Filter phase type (2030 / 2050)",
+    "func": "if (msg.topic !== \"solis_phase_type\") return null;\n\nconst value = Number(msg.payload);\nif (value !== 2030 && value !== 2050) return null;\n\nmsg.payload = value;\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1030,
+    "y": 140,
+    "wires": [
+      [
+        "11072d5bcf1d6832"
+      ]
+    ]
+  },
+  {
+    "id": "3707a0f897b0211f",
+    "type": "victron-input-settings",
+    "z": "df2e119636d035dd",
+    "outputs": 1,
+    "service": "com.victronenergy.settings",
+    "path": "/Settings/SystemSetup/SystemName",
+    "serviceObj": {
+      "service": "com.victronenergy.settings",
+      "name": "Venus settings",
+      "communityTag": "settings"
+    },
+    "pathObj": {
+      "path": "/Settings/SystemSetup/SystemName",
+      "type": "string",
+      "name": "System name",
+      "mode": "both"
+    },
+    "name": "System name",
+    "onlyChanges": false,
+    "roundValues": "no",
+    "rateLimit": 0,
+    "conditionalMode": false,
+    "condition1HysteresisEnabled": false,
+    "condition1HysteresisThreshold": "",
+    "outputTrue": "true",
+    "outputFalse": "false",
+    "debounce": "2000",
+    "x": 710,
+    "y": 360,
+    "wires": [
+      [
+        "617e9ddc76060ea1"
+      ]
+    ]
+  },
+  {
+    "id": "617e9ddc76060ea1",
+    "type": "change",
+    "z": "df2e119636d035dd",
+    "name": "Tag systemname",
+    "rules": [
+      {
+        "t": "set",
+        "p": "topic",
+        "pt": "msg",
+        "to": "systemname",
+        "tot": "str"
+      }
+    ],
+    "action": "",
+    "property": "",
+    "from": "",
+    "to": "",
+    "reg": false,
+    "x": 910,
+    "y": 360,
+    "wires": [
+      [
+        "c3933269f5dbc11b"
+      ]
+    ]
+  },
+  {
+    "id": "64e0dba3f2e54eb8",
+    "type": "ui-group",
+    "name": "Live energiemetingen",
+    "page": "2e6ece1f852a44d3",
+    "width": "12",
+    "height": "1",
+    "order": 1,
+    "showTitle": true,
+    "className": "",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "2e6ece1f852a44d3",
+    "type": "ui-page",
+    "name": "Solis Proxy",
+    "ui": "d16d8544b005ac0f",
+    "path": "/proxy",
+    "icon": "mdi-transmission-tower",
+    "layout": "grid",
+    "theme": "df06ebdfc3504472",
+    "order": 1,
+    "className": "",
+    "visible": "true",
+    "disabled": false
+  },
+  {
+    "id": "d16d8544b005ac0f",
+    "type": "ui-base",
+    "name": "My Dashboard",
+    "path": "/dashboard",
+    "appIcon": "",
+    "includeClientData": true,
+    "acceptsClientConfig": [
+      "ui-notification",
+      "ui-control"
+    ],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": true,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false
+  },
+  {
+    "id": "df06ebdfc3504472",
+    "type": "ui-theme",
+    "name": "Solis Proxy Theme",
+    "colors": {
+      "surface": "#ffffff",
+      "primary": "#1565c0",
+      "bgPage": "#eef2f6",
+      "groupBg": "#ffffff",
+      "groupOutline": "#d5dce5"
+    },
+    "sizes": {
+      "pagePadding": "16px",
+      "groupGap": "16px",
+      "groupBorderRadius": "12px",
+      "widgetGap": "12px"
+    }
+  },
+  {
+    "id": "07a2817c0b60cd1f",
+    "type": "global-config",
+    "env": [],
+    "modules": {
+      "@victronenergy/node-red-contrib-victron": "1.7.31",
+      "@flowfuse/node-red-dashboard": "1.32.0"
+    }
+  }
+]
