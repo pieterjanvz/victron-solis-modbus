@@ -86,6 +86,42 @@ The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED
 
 **Important:** Ensure that port `1502` is available and reachable from the client network. Do not expose the Modbus TCP server directly to the public internet.
 
+## Verify telemetry inputs
+
+After importing and deploying the flow, verify that all Victron input nodes are receiving valid measurements.
+
+Victron installations may differ in device instances, service identifiers and available measurement paths. Some input nodes may therefore need to be adjusted to match the local installation.
+
+### Verification steps
+
+1. Open the Node-RED editor.
+2. Check the status of the Victron input nodes.
+3. Open the Node-RED Debug sidebar and inspect incoming messages.
+4. Verify that the expected measurements are received.
+5. Check the dashboard to confirm that values are displayed and updated.
+6. If an input does not receive data, verify its service, device instance and measurement path.
+
+### Inputs that may require adjustment
+
+Depending on the installation, check the following sources:
+
+- Grid meter power.
+- AC PV inverter power.
+- DC solar charger power.
+- Lifetime PV energy counters.
+- Battery state of charge.
+- Battery power.
+- Home consumption phases (L1, L2 and L3).
+- Victron system name.
+
+Use the available services and paths on your own GX device to select the correct input configuration.
+
+**Important:** Do not assume that device instance numbers are identical on every Victron installation.
+
+Optional PV and lifetime energy inputs can be unavailable without invalidating the other available PV measurements. Missing or stale home-consumption phases are ignored when calculating total home load.
+
+After making changes, deploy the flow again and verify that the dashboard displays fresh measurements before connecting an external Modbus client.
+
 ## Configuration
 
 ### Inverter type
