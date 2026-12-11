@@ -1,19 +1,19 @@
 # Victron to Solis Modbus TCP Proxy
 
-A Node-RED based, read-only virtual Solis S6-EH3P Modbus TCP server using live data from a Victron GX device.
+A Node-RED based, read-only virtual Solis S6-EH1P or S6-EH3P Modbus TCP server using live data from a Victron GX device.
 
 This project converts live Victron system measurements into Solis-compatible Modbus registers. It allows external systems that expect a Solis inverter to read selected energy data from a Victron installation.
 
 ## Features
 
-- Emulates a virtual Solis S6-EH3P inverter.
+- Emulates a virtual Solis S6-EH1P or S6-EH3P inverter, depending on the selected phase configuration.
 - Runs directly on a Victron GX device using Node-RED.
 - Modbus TCP server on port `1502`.
 - Read-only implementation: write requests are rejected.
 - Supports single-phase and three-phase low-voltage configurations.
 - Selectable inverter type:
-  - `2030` – Single-phase LV hybrid
-  - `2050` – Three-phase LV hybrid
+  - `2030` – Solis S6-EH1P, single-phase LV hybrid.
+  - `2050` – Solis S6-EH3P, three-phase LV hybrid.
 - Provides battery power, battery state of charge, grid power, PV power and home consumption.
 - Supports multiple AC and DC PV sources.
 - Combines available home-consumption phase measurements.
@@ -79,8 +79,8 @@ The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED
 5. Import the JSON file into Node-RED.
 6. Deploy the flow.
 7. Select the inverter type:
-   - `2030` for single-phase LV.
-   - `2050` for three-phase LV.
+   - `2030` for single-phase LV (S6-EH1P).
+   - `2050` for three-phase LV (S6-EH3P).
 8. Allow the measurement cache to populate.
 9. Verify the input nodes before connecting an external Modbus client.
 
@@ -133,14 +133,16 @@ Once the inputs have been verified, test Modbus communication using a Modbus TCP
 
 The inverter type can be selected through the dashboard.
 
-| Value | Description |
-|---|---|
-| 2030 | Single-phase LV hybrid |
-| 2050 | Three-phase LV hybrid |
+| Value | Virtual inverter model | Description |
+|---|---|---|
+| `2030` | Solis S6-EH1P | Single-phase LV hybrid |
+| `2050` | Solis S6-EH3P | Three-phase LV hybrid |
 
 The default configuration is `2050`.
 
 The startup configuration resets the inverter type to `2050` after a Node-RED restart. Change the startup inject node if a different default is required.
+
+The selected inverter model is used to identify the virtual device configuration.
 
 ### Measurement sources
 
@@ -163,12 +165,17 @@ PV and lifetime energy sources are optional. Available and current measurements 
 |---|---|
 | Protocol | Modbus TCP |
 | TCP port | 1502 |
-| Device emulation | Solis S6-EH3P |
+| Device emulation | Solis S6-EH1P or S6-EH3P |
 | Access | Read-only |
 | Holding registers | Function code 03 |
 | Input registers | Function code 04 |
 
 Function codes 03 and 04 expose the same measurements for compatibility.
+
+The device identification should correspond to the selected inverter model:
+
+- `2030`: Solis S6-EH1P.
+- `2050`: Solis S6-EH3P.
 
 ## Register map
 
@@ -186,7 +193,7 @@ Function codes 03 and 04 expose the same measurements for compatibility.
 | 33146–33147 | Home load power |
 | 33149–33150 | Battery power |
 | 33263–33264 | Grid power |
-| 35000 | Inverter type |
+| 35000 | Inverter type (2030 or 2050) |
 
 For detailed register information, data types and measurement handling, see [register-map.md](register-map.md).
 
