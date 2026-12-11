@@ -46,7 +46,7 @@ Modbus TCP server :1502
 External Modbus client
 ```
 
-Requirements
+## Requirements
 
 - Victron GX device (Cerbo GX or compatible device)
 - Venus OS with Node-RED support
@@ -132,7 +132,7 @@ The implementation is provided as-is. Always test it in a non-critical environme
 
 ## Project status
 
-Experimental. Tested on a Victron GX / Venus OS environment. Compatibility with other Modbus clients may vary.
+Experimental. Developed for Victron GX / Venus OS. Testing is ongoing.
 
 ## License
 
