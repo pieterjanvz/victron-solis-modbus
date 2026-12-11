@@ -2,7 +2,7 @@
 
 This document describes the Modbus register mapping exposed by the Victron to Solis Modbus TCP Proxy.
 
-The proxy emulates selected registers of a Solis S6-EH3P inverter using live telemetry from a Victron GX device.
+The proxy emulates selected registers of a Solis S6-EH1P or S6-EH3P inverter using live measurements from a Victron GX device.
 
 ## General information
 
@@ -10,14 +10,14 @@ The proxy emulates selected registers of a Solis S6-EH3P inverter using live tel
 |---|---|
 | Protocol | Modbus TCP |
 | TCP port | 1502 |
-| Device | Virtual Solis S6-EH3P |
+| Device | Virtual Solis S6-EH1P / S6-EH3P |
 | Function code 03 | Holding registers |
 | Function code 04 | Input registers |
 | Register addressing | Decimal |
 | 32-bit word order | High word first |
 | Access | Read-only |
 
-Function codes 03 and 04 expose the same telemetry for compatibility.
+Function codes 03 and 04 expose the same measurements for compatibility.
 
 ## Register overview
 
@@ -55,12 +55,14 @@ Battery direction register:
 
 Register 35000 identifies the configured inverter type.
 
-| Value | Description |
-|---|---|
-| 2030 | Single-phase LV hybrid |
-| 2050 | Three-phase LV hybrid |
+| Value | Inverter model | Description |
+|---|---|---|
+| 2030 | Solis S6-EH1P | Single-phase LV hybrid |
+| 2050 | Solis S6-EH3P | Three-phase LV hybrid |
 
 The default configuration is `2050`.
+
+The selected inverter model is also used in the device identification responses.
 
 ## Data handling
 
@@ -81,7 +83,7 @@ Lifetime PV energy is the sum of the available AC and DC PV energy counters.
 
 ### Daily PV energy
 
-Daily PV energy is not available from the configured Victron telemetry sources.
+Daily PV energy is not available from the configured Victron measurement sources.
 
 The proxy deliberately returns 0 instead of estimating daily energy from lifetime counters.
 
@@ -97,7 +99,7 @@ Missing or stale phases are ignored.
 
 ### Measurement freshness
 
-Telemetry is considered fresh for a maximum of 30 seconds.
+Measurements are considered fresh for a maximum of 30 seconds.
 
 Unavailable measurements are not treated as valid measurements.
 
