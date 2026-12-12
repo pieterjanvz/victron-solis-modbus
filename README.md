@@ -106,7 +106,7 @@ If it remains enabled, it occupies port `502` and can interfere with the DNAT fo
 On the Cerbo GX:
 
 1. Open the GX device menu.
-2. Navigate to **Settings → Services → Modbus TCP**.
+2. Navigate to **Settings → Integrations → Modbus TCP server**.
 3. Disable the built-in Modbus TCP server.
 4. Verify that the service is disabled before continuing.
 
