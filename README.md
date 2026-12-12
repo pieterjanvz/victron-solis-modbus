@@ -130,9 +130,11 @@ Adjust the IP address and network interface to match your own installation.
 
 A manually added iptables rule is temporary and disappears after a Cerbo GX reboot.
 
-Venus OS provides a startup mechanism using `/data/rcS.local`. On the Cerbo GX installation used to verify this procedure, this script is executed during system startup when it exists and has executable permissions.
+Venus OS provides a startup mechanism using `/data/rcS.local`. The startup mechanism executes this script during system startup when the file exists and has executable permissions.
 
-The `/data` partition is preserved across normal reboots and is intended for persistent user data.
+**The file `/data/rcS.local` does not necessarily exist by default.** It may already be present, for example when SetupHelper has been installed. The instructions below work whether the file already exists or needs to be created.
+
+The `/data` partition is intended for persistent user data and is preserved across normal reboots.
 
 #### 1. Connect to the Cerbo GX
 
@@ -144,15 +146,27 @@ For example:
 ssh root@192.168.1.100
 ```
 
-#### 2. Create or edit the startup script
+#### 2. Create the startup script if it does not exist
 
-Open the startup script:
+Run:
+
+```bash
+if [ ! -e /data/rcS.local ]; then
+    printf '#!/bin/bash\n' > /data/rcS.local
+fi
+```
+
+This creates `/data/rcS.local` with a Bash interpreter line only if the file does not already exist.
+
+**Important:** If `/data/rcS.local` already exists, its contents are left untouched. Do not overwrite the file or remove existing startup commands. In particular, preserve any existing SetupHelper startup commands.
+
+#### 3. Edit the startup script
+
+Open the file:
 
 ```bash
 nano /data/rcS.local
 ```
-
-If the file already exists, **keep its existing contents**. Do not overwrite or remove other startup commands.
 
 Add the following commands at the end of the existing script:
 
@@ -166,11 +180,11 @@ iptables -t nat -A PREROUTING -i eth0 -p tcp -d 192.168.1.100 --dport 502 -j DNA
 
 The example assumes that the Cerbo GX is connected through network interface `eth0`. Adjust this if your installation uses a different interface.
 
-The complete script should retain its existing contents. For example, if it already contains the SetupHelper startup commands, those commands must remain in place.
+If the file already contains other commands, keep them in place. Only add the forwarding commands.
 
 Save the file.
 
-#### 3. Make the startup script executable
+#### 4. Make the startup script executable
 
 Execute:
 
@@ -178,9 +192,9 @@ Execute:
 chmod +x /data/rcS.local
 ```
 
-The script must have executable permissions to be executed during system startup.
+This ensures that the startup script has executable permissions. Running this command is safe even if the file is already executable.
 
-#### 4. How the rule works
+#### 5. How the rule works
 
 The startup script first checks whether the forwarding rule already exists:
 
@@ -214,7 +228,7 @@ Node-RED Modbus TCP server
 
 The Node-RED flow itself remains unchanged and continues listening on port `1502`.
 
-#### 5. Test the startup script
+#### 6. Test the startup script
 
 You can execute the startup script manually to check whether the forwarding rule is installed:
 
@@ -284,6 +298,8 @@ If the rule is missing after reboot, check the following:
 - The IP address in the script matches the current Cerbo GX address.
 - The network interface is correct.
 - The built-in Victron Modbus TCP server is disabled.
+
+The port-forwarding procedure has been tested successfully across a reboot on a Cerbo GX MK1. It has not yet been independently verified on a Cerbo GX MK2.
 
 ### Important notes
 
