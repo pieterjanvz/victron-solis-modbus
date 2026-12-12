@@ -9,6 +9,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Emulates a virtual Solis S6-EH1P or S6-EH3P inverter, depending on the selected phase configuration.
 - Runs directly on a Victron GX device using Node-RED.
 - Modbus TCP server on port `1502`.
+- Optional access through the standard Modbus TCP port `502` using an iptables DNAT rule.
 - Read-only implementation: write requests are rejected.
 - Supports single-phase and three-phase low-voltage configurations.
 - Selectable inverter type:
@@ -30,20 +31,20 @@ The Modbus server makes the cached measurements available through a virtual Soli
 
 ```text
 Victron GX services
-        |
-        v
+       |
+       v
 Node-RED input nodes
-        |
-        v
+       |
+       v
 Measurement cache
-        |
-        v
+       |
+       v
 Solis register mapping
-        |
-        v
+       |
+       v
 Modbus TCP server :1502
-        |
-        v
+       |
+       v
 External Modbus client
 ```
 
@@ -84,7 +85,111 @@ The flow uses Dashboard 2.0 nodes and is not compatible with the legacy Node-RED
 8. Allow the measurement cache to populate.
 9. Verify the input nodes before connecting an external Modbus client.
 
-**Important:** Ensure that port `1502` is available and reachable from the client network. Do not expose the Modbus TCP server directly to the public internet.
+**Important:** The Node-RED Modbus TCP server listens on port `1502`. Ensure that this port is available and reachable from the client network. Do not expose the Modbus TCP server directly to the public internet.
+
+## Port 502 access
+
+The Node-RED Modbus TCP server listens on port `1502`.
+
+On Venus OS, Node-RED runs under an unprivileged user. Binding directly to TCP port `502` is therefore not available by default because ports below `1024` require elevated privileges or additional capabilities.
+
+To provide access through the standard Modbus TCP port `502`, an iptables DNAT rule can forward incoming TCP connections on port `502` to the existing Node-RED server on port `1502`.
+
+### Disable the built-in Victron Modbus TCP server
+
+The Cerbo GX has its own built-in Modbus TCP server, which can also occupy TCP port `502`.
+
+**The built-in Victron Modbus TCP server must be disabled before configuring port 502 forwarding.**
+
+If it remains enabled, it occupies port `502` and can interfere with the DNAT forwarding to the Node-RED Modbus TCP server.
+
+On the Cerbo GX:
+
+1. Open the GX device menu.
+2. Navigate to **Settings → Services → Modbus TCP**.
+3. Disable the built-in Modbus TCP server.
+4. Verify that the service is disabled before continuing.
+
+This ensures that port `502` is available for the iptables forwarding configuration.
+
+### Example configuration
+
+The following example uses:
+
+| Setting | Value |
+|---|---|
+| Cerbo GX IP address | `192.168.1.100` |
+| Network interface | `eth0` |
+| External Modbus TCP port | `502` |
+| Node-RED Modbus TCP port | `1502` |
+
+Adjust the IP address and network interface to match your own installation.
+
+### Add the iptables rule
+
+Connect to the Cerbo GX using SSH and execute the following command as root:
+
+```bash
+iptables -t nat -A PREROUTING -i eth0 -p tcp -d 192.168.1.100 --dport 502 -j DNAT --to-destination 192.168.1.100:1502
+```
+
+The rule performs the following translation:
+
+```text
+Incoming TCP connection
+192.168.1.100:502
+        |
+        v
+iptables DNAT
+        |
+        v
+192.168.1.100:1502
+        |
+        v
+Node-RED Modbus TCP server
+```
+
+The Node-RED flow itself remains unchanged and continues listening on port `1502`.
+
+### Verify the configuration
+
+Check that the DNAT rule is installed:
+
+```bash
+iptables -t nat -L PREROUTING -n -v
+```
+
+The output should contain a rule forwarding TCP port `502` to `192.168.1.100:1502`.
+
+Check that Node-RED is listening on port `1502`:
+
+```bash
+netstat -lnt
+```
+
+Test connectivity from another device on the network:
+
+```bash
+nc -zv 192.168.1.100 502
+```
+
+A successful connection indicates that port `502` is reachable.
+
+You can also test the connection using a Modbus TCP client such as QModMaster:
+
+- Host: `192.168.1.100`
+- Port: `502`
+- Function code: `03` or `04`
+
+### Important: persistence after reboot
+
+The iptables rule added with `-A PREROUTING` is temporary. It is not automatically retained after a Cerbo GX reboot.
+
+After a reboot, the rule must be added again unless a separate persistent startup mechanism has been configured.
+
+The Node-RED Modbus server itself continues to use port `1502`.
+
+**Note:** This configuration is intended for access from the local network. Do not expose Modbus TCP port `502` or `1502` directly to the public internet.
 
 ## Verify input measurements
 
@@ -165,6 +270,7 @@ PV and lifetime energy sources are optional. Available and current measurements 
 |---|---|
 | Protocol | Modbus TCP |
 | TCP port | 1502 |
+| Optional external port | 502 (iptables DNAT) |
 | Device emulation | Solis S6-EH1P or S6-EH3P |
 | Access | Read-only |
 | Holding registers | Function code 03 |
