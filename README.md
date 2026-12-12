@@ -510,3 +510,7 @@ Developed for Victron GX / Venus OS using Node-RED. Compatibility with different
 ## License
 
 This project is released under the MIT License. See [LICENSE](LICENSE) for details.
+
+## Acknowledgements
+
+Developed by Pieterjanvz, with assistance from OpenAI ChatGPT for technical research, development, troubleshooting and documentation.
