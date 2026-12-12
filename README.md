@@ -10,6 +10,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Runs directly on a Victron GX device using Node-RED.
 - Modbus TCP server on port `1502`.
 - Optional access through the standard Modbus TCP port `502` using an iptables DNAT rule.
+- Persistent port forwarding across reboots using the Venus OS `/data/rc.local` startup script.
 - Read-only implementation: write requests are rejected.
 - Supports single-phase and three-phase low-voltage configurations.
 - Selectable inverter type:
@@ -93,7 +94,7 @@ The Node-RED Modbus TCP server listens on port `1502`.
 
 On Venus OS, Node-RED runs under an unprivileged user. Binding directly to TCP port `502` is therefore not available by default because ports below `1024` require elevated privileges or additional capabilities.
 
-To provide access through the standard Modbus TCP port `502`, an iptables DNAT rule can forward incoming TCP connections on port `502` to the existing Node-RED server on port `1502`.
+To provide access through the standard Modbus TCP port `502`, an iptables DNAT rule forwards incoming TCP connections on port `502` to the existing Node-RED server on port `1502`.
 
 ### Disable the built-in Victron Modbus TCP server
 
@@ -125,27 +126,101 @@ The following example uses:
 
 Adjust the IP address and network interface to match your own installation.
 
-### Add the iptables rule
+### Add persistent port forwarding
 
-Connect to the Cerbo GX using SSH and execute the following command as root:
+A manually added iptables rule is temporary and disappears after a Cerbo GX reboot.
+
+Venus OS provides a persistent startup mechanism using `/data/rc.local`. This script is executed during system startup with root privileges.
+
+The `/data` partition is preserved during Venus OS firmware updates, so the startup script can be used to restore the forwarding rule automatically after a reboot or firmware update.
+
+#### 1. Connect to the Cerbo GX
+
+Connect to the Cerbo GX using SSH as `root`.
+
+For example:
 
 ```bash
+ssh root@192.168.1.100
+```
+
+#### 2. Check that modifications are enabled
+
+On the Cerbo GX, navigate to:
+
+**Settings → General → Modification checks**
+
+Make sure **Modifications enabled** is enabled.
+
+When modifications are disabled, Venus OS disables custom startup scripts by renaming `/data/rc.local` to `/data/rc.local.disabled`.
+
+#### 3. Create or edit the startup script
+
+Open the startup script:
+
+```bash
+nano /data/rc.local
+```
+
+If the file does not exist, create it.
+
+Add the following commands:
+
+```bash
+#!/bin/bash
+
+# Redirect incoming Modbus TCP connections from port 502 to Node-RED on port 1502
+iptables -t nat -C PREROUTING -i eth0 -p tcp -d 192.168.1.100 --dport 502 -j DNAT --to-destination 192.168.1.100:1502 2>/dev/null || \
 iptables -t nat -A PREROUTING -i eth0 -p tcp -d 192.168.1.100 --dport 502 -j DNAT --to-destination 192.168.1.100:1502
 ```
 
-The rule performs the following translation:
+**Important:** Replace `192.168.1.100` with the actual IP address of your Cerbo GX.
+
+The example assumes that the Cerbo GX is connected through network interface `eth0`.
+
+If `/data/rc.local` already contains other commands, keep the existing content and add the forwarding commands without overwriting the existing script.
+
+Save the file.
+
+#### 4. Make the startup script executable
+
+Execute:
+
+```bash
+chmod +x /data/rc.local
+```
+
+The script will now be executed automatically during system startup.
+
+#### 5. How the rule works
+
+The startup script first checks whether the forwarding rule already exists:
+
+```bash
+iptables -t nat -C PREROUTING ...
+```
+
+If the rule does not exist, it is added:
+
+```bash
+iptables -t nat -A PREROUTING ...
+```
+
+This prevents duplicate rules when the startup script is executed again.
+
+The forwarding performs the following translation:
 
 ```text
 Incoming TCP connection
 192.168.1.100:502
-        |
-        v
+       |
+       v
 iptables DNAT
-        |
-        v
+       |
+       v
 192.168.1.100:1502
-        |
-        v
+       |
+       v
 Node-RED Modbus TCP server
 ```
 
@@ -181,15 +256,42 @@ You can also test the connection using a Modbus TCP client such as QModMaster:
 - Port: `502`
 - Function code: `03` or `04`
 
-### Important: persistence after reboot
+### Verify persistence after reboot
 
-The iptables rule added with `-A PREROUTING` is temporary. It is not automatically retained after a Cerbo GX reboot.
+Restart the Cerbo GX.
 
-After a reboot, the rule must be added again unless a separate persistent startup mechanism has been configured.
+After it has fully booted, check the forwarding rule again:
 
-The Node-RED Modbus server itself continues to use port `1502`.
+```bash
+iptables -t nat -L PREROUTING -n -v
+```
 
-**Note:** This configuration is intended for access from the local network. Do not expose Modbus TCP port `502` or `1502` directly to the public internet.
+The rule should have been installed automatically by `/data/rc.local`.
+
+Test the connection from another device:
+
+```bash
+nc -zv 192.168.1.100 502
+```
+
+If the rule is missing after reboot, check the following:
+
+- `/data/rc.local` exists.
+- `/data/rc.local` has executable permissions.
+- **Modifications enabled** is enabled in Venus OS.
+- The IP address in the script matches the current Cerbo GX address.
+- The network interface is correct.
+- The built-in Victron Modbus TCP server is disabled.
+
+### Important notes
+
+- The Cerbo GX IP address should remain fixed, preferably through a DHCP reservation or static IP configuration.
+- The Venus OS **Modifications enabled** setting must remain enabled for custom startup scripts to run.
+- The forwarding rule applies to incoming connections through `eth0`. It does not automatically redirect connections originating locally on the Cerbo GX.
+- The Node-RED Modbus TCP server must be running on port `1502`.
+- Do not expose Modbus TCP port `502` or `1502` directly to the public internet.
+
+This configuration allows external Modbus clients to connect to the virtual Solis inverter using the standard TCP port `502`, while Node-RED continues to listen on port `1502`.
 
 ## Verify input measurements
 
