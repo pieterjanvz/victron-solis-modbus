@@ -2,7 +2,7 @@
     {
         "id": "sp_tab",
         "type": "tab",
-        "label": "Victron → Solis proxy v3.0",
+        "label": "Victron → Solis proxy v2",
         "disabled": false,
         "info": "Virtuele Solis S6-EH3P/EH1P Modbus TCP-server (poort 1502) met Tibber Remote Dispatch → Victron ESS."
     },
@@ -105,7 +105,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 100,
         "y": 220,
         "wires": [
             [
@@ -164,7 +164,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 180,
         "y": 260,
         "wires": [
             [
@@ -401,7 +401,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 100,
         "y": 420,
         "wires": [
             [
@@ -460,7 +460,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 140,
         "y": 460,
         "wires": [
             [
@@ -519,7 +519,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 180,
         "y": 500,
         "wires": [
             [
@@ -578,7 +578,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 220,
         "y": 540,
         "wires": [
             [
@@ -637,7 +637,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 110,
         "y": 580,
         "wires": [
             [
@@ -696,7 +696,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 150,
         "y": 620,
         "wires": [
             [
@@ -755,7 +755,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 200,
         "y": 660,
         "wires": [
             [
@@ -814,7 +814,7 @@
         "outputTrue": "",
         "outputFalse": "",
         "debounce": "",
-        "x": 190,
+        "x": 240,
         "y": 700,
         "wires": [
             [
@@ -1257,7 +1257,7 @@
         "type": "function",
         "z": "sp_tab",
         "name": "Build register map",
-        "func": "\n// Build register map: elke 5 s. Zet alle Solis-registers klaar in flow \"solis_regs\" (Modbus-server)\n// en de meetwaarden in \"solis_view\" (dashboard). Eén bron van waarheid voor beide.\nconst now = Date.now();\nconst MAX_AGE = 30000;\nconst raw = flow.get(\"solis_raw\") || {};\nconst get = k => { const e = raw[k]; return e && now - e[1] <= MAX_AGE ? e[0] : null; };\nconst sum = (keys, all) => {\n    let s = 0, n = 0;\n    for (const k of keys) { const v = get(k); if (v !== null) { s += v; n++; } }\n    return n && (!all || n === keys.length) ? s : null;\n};\nconst u16 = v => Math.max(0, Math.min(65535, Math.round(Number(v) || 0)));\n\nconst pv   = sum([\"pvAC1\", \"pvAC2\", \"pvDC1\", \"pvDC2\"], false);\nconst grid = get(\"gridTotal\");          // Victron: + import, - export\nconst bat  = get(\"batteryW\");           // + laden, - ontladen (zelfde als Solis)\nconst soc  = get(\"batterySoc\");\nconst volt = get(\"batteryV\");\nconst cap  = get(\"batteryCap\");\nlet load = sum([\"ConsumL1\", \"ConsumL2\", \"ConsumL3\"], false);\nif (load !== null) load = Math.max(0, load);\n\n// levensduurteller mag nooit teruglopen: bij een verlopen bron de laatste waarde houden\nlet kwh = sum([\"energyAC1\", \"energyAC2\", \"energyDC1\", \"energyDC2\"], true);\nif (kwh === null) kwh = flow.get(\"solis_kwh_last\") || 0; else flow.set(\"solis_kwh_last\", kwh);\n\nconst R = {};\nconst u32 = (a, v) => {\n    const n = Math.max(0, Math.min(4294967295, Math.round(Number(v) || 0)));\n    R[a] = Math.floor(n / 65536); R[a + 1] = n % 65536;\n};\nconst s32 = (a, v) => {\n    let n = Math.max(-2147483648, Math.min(2147483647, Math.round(Number(v) || 0)));\n    if (n < 0) n += 4294967296;\n    R[a] = Math.floor(n / 65536); R[a + 1] = n % 65536;\n};\n\n// identificatie (gesimuleerd)\nR[33000] = 0; R[33001] = 0x0F; R[33002] = 0x4F; R[33003] = 0; R[33021] = 0xA2; R[33069] = 0x03;\nconst ser = Buffer.alloc(32); ser.write(\"S2WLSTFAKE001\", \"ascii\");\nfor (let i = 0; i < 16; i++) R[33004 + i] = ser.readUInt16BE(i * 2);\n\nu32(33029, kwh);                                   // lifetime PV-energie (kWh)\nu32(33057, pv || 0);                               // PV-vermogen\nR[33067] = u16(flow.get(\"solis_rated_power\"));     // rated apparent power (10 VA)\nR[33121] = bat !== null && soc !== null ? 1 : 0;   // batterij operating status\nR[33135] = bat !== null && bat < 0 ? 1 : 0;        // 0 = laden, 1 = ontladen\nR[33139] = u16(soc || 0);\nR[33140] = u16(flow.get(\"solis_battery_soh\") ?? 100);\nR[33141] = u16((volt || 0) * 100);                 // 0,01 V\nu32(33146, load || 0);                             // huisverbruik\ns32(33149, bat || 0);                              // batterijvermogen\ns32(33263, -(grid || 0));                          // net: Solis + = export\nR[35000] = Number(flow.get(\"solis_phase_type\")) === 2030 ? 2030 : 2050;\nR[43010] = 100;\nR[43011] = u16(flow.get(\"solis_min_soc\") ?? 10);\nR[43019] = u16(cap || 0);                          // Ah\n\nflow.set(\"solis_regs\", R);\nflow.set(\"solis_view\", { pv, grid, bat, soc, volt, cap, load, kwh });\nreturn null;\n",
+        "func": "\n// Build register map: elke 5 s. Zet alle Solis-registers klaar in flow \"solis_regs\" (Modbus-server)\n// en de meetwaarden in \"solis_view\" (dashboard). Eén bron van waarheid voor beide.\nconst now = Date.now();\nconst MAX_AGE = 30000;\nconst raw = flow.get(\"solis_raw\") || {};\nconst get = k => { const e = raw[k]; return e && now - e[1] <= MAX_AGE ? e[0] : null; };\nconst sum = (keys, all) => {\n    let s = 0, n = 0;\n    for (const k of keys) { const v = get(k); if (v !== null) { s += v; n++; } }\n    return n && (!all || n === keys.length) ? s : null;\n};\nconst u16 = v => Math.max(0, Math.min(65535, Math.round(Number(v) || 0)));\n\nconst pv   = sum([\"pvAC1\", \"pvAC2\", \"pvDC1\", \"pvDC2\"], false);\nconst grid = get(\"gridTotal\");          // Victron: + import, - export\nconst bat  = get(\"batteryW\");           // + laden, - ontladen (zelfde als Solis)\nconst soc  = get(\"batterySoc\");\nconst volt = get(\"batteryV\");\nconst cap  = get(\"batteryCap\");\nlet load = sum([\"ConsumL1\", \"ConsumL2\", \"ConsumL3\"], false);\nif (load !== null) load = Math.max(0, load);\n\n// levensduurteller mag nooit teruglopen: bij een verlopen bron de laatste waarde houden\nlet kwh = sum([\"energyAC1\", \"energyAC2\", \"energyDC1\", \"energyDC2\"], false);\nif (kwh === null) kwh = flow.get(\"solis_kwh_last\") || 0; else flow.set(\"solis_kwh_last\", kwh);\n\nconst R = {};\nconst u32 = (a, v) => {\n    const n = Math.max(0, Math.min(4294967295, Math.round(Number(v) || 0)));\n    R[a] = Math.floor(n / 65536); R[a + 1] = n % 65536;\n};\nconst s32 = (a, v) => {\n    let n = Math.max(-2147483648, Math.min(2147483647, Math.round(Number(v) || 0)));\n    if (n < 0) n += 4294967296;\n    R[a] = Math.floor(n / 65536); R[a + 1] = n % 65536;\n};\n\n// identificatie (gesimuleerd)\nR[33000] = 0; R[33001] = 0x0F; R[33002] = 0x4F; R[33003] = 0; R[33021] = 0xA2; R[33069] = 0x03;\nconst ser = Buffer.alloc(32); ser.write(\"S2WLSTFAKE001\", \"ascii\");\nfor (let i = 0; i < 16; i++) R[33004 + i] = ser.readUInt16BE(i * 2);\n\nu32(33029, kwh);                                   // lifetime PV-energie (kWh)\nu32(33057, pv || 0);                               // PV-vermogen\nR[33067] = u16(flow.get(\"solis_rated_power\"));     // rated apparent power (10 VA)\nR[33121] = bat !== null && soc !== null ? 1 : 0;   // batterij operating status\nR[33135] = bat !== null && bat < 0 ? 1 : 0;        // 0 = laden, 1 = ontladen\nR[33139] = u16(soc || 0);\nR[33140] = u16(flow.get(\"solis_battery_soh\") ?? 100);\nR[33141] = u16((volt || 0) * 100);                 // 0,01 V\nu32(33146, load || 0);                             // huisverbruik\ns32(33149, bat || 0);                              // batterijvermogen\ns32(33263, -(grid || 0));                          // net: Solis + = export\nR[35000] = Number(flow.get(\"solis_phase_type\")) === 2030 ? 2030 : 2050;\nR[43010] = 100;\nR[43011] = u16(flow.get(\"solis_min_soc\") ?? 10);\nR[43019] = u16(cap || 0);                          // Ah\n\nflow.set(\"solis_regs\", R);\nflow.set(\"solis_view\", { pv, grid, bat, soc, volt, cap, load, kwh });\nreturn null;\n",
         "outputs": 0,
         "timeout": 0,
         "noerr": 0,
@@ -2044,7 +2044,7 @@
         }
     },
     {
-        "id": "a29590c6e4186c5a",
+        "id": "d1fab2ce7ef16e22",
         "type": "global-config",
         "env": [],
         "modules": {
