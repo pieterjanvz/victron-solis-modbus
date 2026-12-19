@@ -2,7 +2,7 @@
     {
         "id": "sp_tab",
         "type": "tab",
-        "label": "Victron → Solis proxy v2",
+        "label": "Victron → Solis proxy v3",
         "disabled": false,
         "info": "Virtuele Solis S6-EH3P/EH1P Modbus TCP-server (poort 1502) met Tibber Remote Dispatch → Victron ESS."
     },
