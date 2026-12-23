@@ -754,7 +754,7 @@ The proxy implements the following selected Solis-compatible holding registers. 
 | 33139 | Battery state of charge (SOC) | Percent |
 | 33140 | Battery state of health (SOH) | Percent; default 100 |
 | 33141 | Battery voltage | 0.01 V per count |
-| 33146–33147 | Home load | Unsigned 32-bit watts, high word first; sum of available fresh L1/L2/L3 measurements, filtered with a 10-second time-based EMA |
+| 33146–33147 | Home load | Unsigned 32-bit watts, high word first; sum of available fresh L1/L2/L3 measurements, filtered with a 3-second time-based EMA |
 | 33149–33150 | Battery power | Signed 32-bit watts, high word first; positive = charging, negative = discharging |
 | 33263–33264 | Grid power | Signed 32-bit watts, high word first; Solis sign convention (positive export, negative import) |
 | 35000 | Inverter phase type | `2030` = single-phase LV; `2050` = three-phase LV |
