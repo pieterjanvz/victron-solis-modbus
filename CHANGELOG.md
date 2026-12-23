@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 ### Added
 
 - **Smoothed PV and household telemetry for Tibber**
-  - Added independent time-based EMA filters with 10-second time constants for PV production and household consumption before they are written to Solis registers 33057–33058 and 33146–33147.
+  - Added independent time-based EMA filters before telemetry is written to Solis registers 33057–33058 and 33146–33147: PV production uses a 10-second time constant and household consumption uses a 3-second time constant.
   - The raw measurements remain available in `solis_view` as `pvRaw` and `loadRaw`; the filtered values are exposed as `pv` and `load`.
   - The ESS controller continues to use raw cached Victron measurements, so these telemetry filters do not alter its control loop.
 
