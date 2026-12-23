@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
   - If the raw ASK has not changed for 120 seconds, the filtered value is synchronised directly to the raw ASK to remove any remaining filter lag.
   - Exposed the raw ASK, filtered ASK, filter age, time constant and timeout in the controller status. The indicator continues to show the raw Tibber ASK.
 
+- **Delayed House-to-Tibber ASK correlation**
+  - Added timestamped history of the Modbus House value exposed through `solis_view.load` / registers 33146–33147 to account for Tibber ASK updates arriving approximately 10 seconds later.
+  - Matches the opposite-sign House and Tibber values using a 20 W tolerance and an 8–12 second candidate window, selecting the sample closest to 10 seconds.
+  - Consumes each matched House sample once to prevent reuse.
+  - On a match, bypasses the grid-setpoint ramp, forces the grid setpoint to exactly 0 W, and resets the ramp value and PI integral.
+  - Exposes match details and the forced-zero state in `solis_control_view`.
+
 ### Changed
 
 - **RatedPower-scaled grid-setpoint ramp**
