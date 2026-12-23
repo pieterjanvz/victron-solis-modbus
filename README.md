@@ -30,7 +30,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Supports limiting Tibber charging requests to available PV surplus when the Remote Dispatch `DisableCharge` request is active.
 - Treats PV as optional in the ESS controller; no fresh PV sources are interpreted as `0 W` and reported through `pvAvailable`.
 - Requires fresh household-load data according to the detected phase count: L1 for single-phase systems, L1/L2/L3 for three-phase systems.
-- Filters the Tibber ASK with a time-based EMA (30-second time constant); after 120 seconds without a changed ASK, the filtered value is set to the raw ASK.
+- Filters the Tibber ASK with a time-based EMA (2-second time constant); after 120 seconds without a changed ASK, the filtered value is set to the raw ASK.
 - Uses the filtered ASK for PI control while the dashboard indicator continues to show the raw Tibber request.
 - Applies a RatedPower-scaled grid-setpoint ramp of 4,000 W per 60 kW per 2-second output interval, with output rounding to proportional steps rounded to 50 W increments.
 - Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets PI state.
