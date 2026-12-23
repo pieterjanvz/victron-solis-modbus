@@ -37,7 +37,7 @@ The server supports read/write function codes. Writes affect only virtual storag
 | 33139 | UINT16 | Battery SOC | Victron SOC, percent |
 | 33140 | UINT16 | Battery SOH | Configured value; default 100% |
 | 33141 | UINT16 | Battery voltage | Victron voltage × 100; 0.01 V/count |
-| 33146–33147 | UINT32 | Home load | Sum of available fresh L1/L2/L3 measurements, smoothed with a 10-second time-based EMA; watts, high word first |
+| 33146–33147 | UINT32 | Home load | Sum of available fresh L1/L2/L3 measurements, smoothed with a 3-second time-based EMA; watts, high word first |
 | 33149–33150 | INT32 | Battery power | Victron sign: positive charging, negative discharging |
 | 33263–33264 | INT32 | Grid power | Victron sign inverted: positive export, negative import |
 | 34502 | UINT16 | Remote Dispatch capability | Fixed 0xAA55 |
@@ -92,7 +92,7 @@ Measurements are cached with timestamps and are considered fresh for 30 seconds.
 
 Service instance numbers are those in the exported flow and can differ between installations. Check actual Venus OS services and paths when adapting the flow.
 
-The builder calculates PV power from whichever fresh AC/DC sources are available and sums whichever fresh L1/L2/L3 measurements are available for home load. PV power is written to registers 33057–33058 and home load to 33146–33147. Each value has an independent time-based EMA filter with a 10,000 ms time constant. The first valid sample initializes the filter directly; subsequent samples update it using the elapsed time since the previous filter update. If no fresh source is available for a value, its filter state is cleared and the register is written as 0 until valid data returns. The rounded filtered values are exposed as `solis_view.pv` and `solis_view.load`; raw values are retained as `solis_view.pvRaw` and `solis_view.loadRaw`. These filters only affect the telemetry register map. The Tibber ESS controller reads raw cached PV and household measurements directly, so its control calculations are not smoothed by these filters. Lifetime PV energy (`kwh`) remains available only in the internal `solis_view`; registers 33029–33030 are not populated and read as 0.
+The builder calculates PV power from whichever fresh AC/DC sources are available and sums whichever fresh L1/L2/L3 measurements are available for home load. PV power is written to registers 33057–33058 and home load to 33146–33147. PV uses a 10,000 ms time constant and home load uses a 3,000 ms time constant. The first valid sample initializes the filter directly; subsequent samples update it using the elapsed time since the previous filter update. If no fresh source is available for a value, its filter state is cleared and the register is written as 0 until valid data returns. The rounded filtered values are exposed as `solis_view.pv` and `solis_view.load`; raw values are retained as `solis_view.pvRaw` and `solis_view.loadRaw`. These filters only affect the telemetry register map. The Tibber ESS controller reads raw cached PV and household measurements directly, so its control calculations are not smoothed by these filters. Lifetime PV energy (`kwh`) remains available only in the internal `solis_view`; registers 33029–33030 are not populated and read as 0.
 
 ## Remote Dispatch registers (44100–44199)
 
