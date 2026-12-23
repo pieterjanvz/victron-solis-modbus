@@ -128,6 +128,10 @@ An important design distinction is that this smoothing is limited to the Solis t
 
 The ASK filter in the V3.6 controller uses a 2-second EMA time constant and retains the 120-second no-change timeout: after that timeout, the filtered ASK is synchronised to the raw request. The controller also uses its RatedPower-scaled grid-setpoint ramp, proportional output rounding and RatedPower-scaled zero-setpoint deadband. The V3.6 values documented by the flow are a 200 W reference deadband at 13.5 kW RatedPower, with a 200 W fallback when RatedPower is unavailable.
 
+The controller also accounts for the timing difference between the House telemetry and Tibber's resulting ASK. Tibber can deliver the ASK around 10 seconds after the corresponding House value. To correlate the two, the controller stores a timestamped history of the exact Modbus House value from `solis_view.load` (the value published in registers 33146–33147), rather than using a separately recalculated household-load total. Because House is positive and the matching Tibber ASK is negative, the comparison uses the sum of the two signed values. The controller searches an 8–12 second age window, chooses the sample closest to 10 seconds and accepts a difference of no more than 20 W.
+
+A matched history entry is consumed so it cannot be reused. This correlation is treated as a special gridpoint condition: the controller bypasses its normal ramp and immediately sets the grid setpoint to exactly 0 W. It also resets the ramp state and PI integral, preventing the previous control correction from carrying through the forced-zero event. The match flag, measured and matched House values, ASK, age, difference and forced-zero state are available in the controller status for dashboard diagnostics.
+
 ## The evolution in perspective
 
 Looking back, the development follows a clear progression.
