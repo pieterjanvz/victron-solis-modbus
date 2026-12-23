@@ -2,7 +2,7 @@
 
 A Node-RED based virtual Solis S6-EH1P / S6-EH3P Modbus TCP interface using live data from a Victron GX device running Venus OS.
 
-This project converts live Victron system measurements into Solis-compatible Modbus registers and emulates the Solis Remote Dispatch register area in virtual storage. Alongside the Modbus proxy, the Node-RED flow provides an active ESS control layer. When the central ESS Control switch and Tibber Remote Dispatch are both active, the controller uses PI regulation to translate the signed Tibber battery-power request into a Victron ESS grid-setpoint override and manages DESS mode. The controller also applies the Remote Dispatch grid-charge setting, Victron Peak Shaving limits and the MultiPlus GridLimit fallback. Its PI loop uses fresh battery feedback, phase-aware household-load measurements, optional PV data, a RatedPower-scaled ramp and a 60-second timeout for missing required measurements. The dashboard exposes the Remote Dispatch registers and internal control status, including the calculated and most recently offered grid setpoint. Modbus writes are stored in the proxy's virtual register/coil area; the Modbus server itself never forwards those writes to Victron. The separate ESS control layer can issue Victron commands when enabled. This project provides a virtual Solis-compatible interface combined with active Victron battery control. It does not communicate with a physical Solis inverter.
+This project converts live Victron system measurements into Solis-compatible Modbus registers and emulates the Solis Remote Dispatch register area in virtual storage. Alongside the Modbus proxy, the Node-RED flow provides an active ESS control layer. When the central ESS Control switch and Tibber Remote Dispatch are both active, the controller uses PI regulation to translate the signed Tibber battery-power request into a Victron ESS grid-setpoint override and manages DESS mode. The controller also applies the Remote Dispatch grid-charge setting, Victron Peak Shaving limits and the MultiPlus GridLimit fallback. Its PI loop uses fresh battery feedback, phase-aware household-load measurements, optional PV data, a RatedPower-scaled ramp and a 60-second timeout for missing required measurements. The register-map builder applies separate 10-second time-based EMA filters to PV production and household consumption before exposing those two measurements to Tibber. The raw measurements remain available in the internal view, and the Victron ESS controller continues to use the unfiltered source measurements. The dashboard exposes the Remote Dispatch registers and internal control status, including the calculated and most recently offered grid setpoint. Modbus writes are stored in the proxy's virtual register/coil area; the Modbus server itself never forwards those writes to Victron. The separate ESS control layer can issue Victron commands when enabled. This project provides a virtual Solis-compatible interface combined with active Victron battery control. It does not communicate with a physical Solis inverter.
 
 ## Features
 
@@ -14,7 +14,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Supports additional identification and diagnostic function codes.
 - Provides synthetic inverter identification and firmware information.
 - Automatically detects single-phase or three-phase operation from the Victron VE.Bus service.
-- Dashboard with live PV, grid, battery and household measurements.
+- Dashboard with live PV, grid, battery and household measurements; the displayed PV and home-load values are the filtered Modbus telemetry values.
 - Separate dashboard panels for Tibber Remote Dispatch and the internal Tibber ESS controller status.
 - Displays Tibber request, measured battery power, PV surplus, home load, calculated/offered grid setpoint, heartbeat, effective import/export limits, RatedPower and phase count.
 - Uses the MultiPlus VE.Bus GridLimit as an independent fallback for import and/or export whenever the corresponding Peak Shaving current limit is `-1`.
@@ -658,13 +658,13 @@ The signed 32-bit Tibber power request is read from registers 44106 and 44107, h
 
 When central control is Off or Tibber Remote Dispatch is not active, the function resets its PI state, targets DESS payload 1, and clears the ESS grid-setpoint override by sending null when a clear is required. It also clears the ASK-filter state. While Tibber control is active, it targets DESS payload 0 and controls the grid-setpoint override. The current flow does not apply a manual grid setpoint. The requested grid setpoint is calculated from home load, PV power and the AC battery-power correction (`home load − PV + AC battery power`). The ramp starts from the last used grid setpoint; if no previous setpoint is available, it starts at 0 W. The ramp is applied every 2 seconds and scales with RatedPower: `GRID_RAMP_STEP_W = max(100, round(RatedPower × 4,000 / 60,000))`. This gives 4,000 W per 2 seconds at 60 kW RatedPower, 3,260 W per 2 seconds at 48.9 kW, and 900 W per 2 seconds at 13.5 kW. The ramp advances by the number of complete 2-second output intervals elapsed.
 
-The final grid setpoint is rounded upward to a RatedPower-dependent step. The step is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W with a minimum of 50 W. For example, 13.5 kW uses 50 W steps and 48.9 kW uses 200 W steps. After rounding, Peak Shaving / MultiGridLimit bounds are applied again. Values within the zero deadband are set to 0 W; that deadband scales as `RatedPower × 100 / 13,500` (minimum 1 W; 100 W fallback when RatedPower is unavailable).
+The final grid setpoint is rounded upward to a RatedPower-dependent step. The step is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W with a minimum of 50 W. For example, 13.5 kW uses 50 W steps and 48.9 kW uses 200 W steps. After rounding, Peak Shaving / MultiGridLimit bounds are applied again. Values within the zero deadband are set to 0 W; that deadband scales as `RatedPower × 200 / 13,500` (minimum 1 W; 200 W fallback when RatedPower is unavailable).
 
 The Remote Dispatch failsafe timer is maintained by the Modbus server. When it expires, the server clears register 44100 and the controller no longer treats Tibber dispatch as active.
 
 ### PI controller and battery power
 
-The controller compares the filtered Tibber battery-power request with measured Victron battery power. Positive battery power means charging; negative battery power means discharging. The error is the filtered requested battery power minus measured battery power, with both values converted to AC using the configured 90% efficiency estimate. A 25 W deadband suppresses small errors. The proportional gain is `KP = 0.50` and the integral gain is `KI = 0.010`. The raw ASK is filtered with a time-based EMA using `ASK_FILTER_TAU_MS = 30,000` (30 seconds). Only a changed ASK value restarts the 120-second no-change timeout; after that timeout, the filtered value is set directly to the raw ASK. The function receives register values rather than a Tibber update ID or timestamp, so identical repeated updates cannot be distinguished from an unchanged ASK. The PI integrator is retained while the filtered target moves; it is not reset for each ASK change. It is reset when control is inactive or dispatch is disabled. Anti-windup limits integral accumulation when the correction or an active charging/grid limit saturates.
+The controller compares the filtered Tibber battery-power request with measured Victron battery power. Positive battery power means charging; negative battery power means discharging. The error is the filtered requested battery power minus measured battery power, with both values converted to AC using the configured 90% efficiency estimate. A 25 W deadband suppresses small errors. The proportional gain is `KP = 0.50` and the integral gain is `KI = 0.010`. The raw ASK is filtered with a time-based EMA using `ASK_FILTER_TAU_MS = 2,000` (2 seconds). Only a changed ASK value restarts the 120-second no-change timeout; after that timeout, the filtered value is set directly to the raw ASK. The function receives register values rather than a Tibber update ID or timestamp, so identical repeated updates cannot be distinguished from an unchanged ASK. The PI integrator is retained while the filtered target moves; it is not reset for each ASK change. It is reset when control is inactive or dispatch is disabled. Anti-windup limits integral accumulation when the correction or an active charging/grid limit saturates.
 
 The PI correction limit is scaled from RatedPower: `MAX_PI = round(10,000 × RatedPower / 60,000)`. The dashboard's **MAX Correction** field displays this limit in watts; for example, 13,500 W RatedPower gives 2,250 W, while 48,900 W gives 8,150 W. This is a controller correction limit, not the net-connection import/export limit.
 
@@ -746,7 +746,7 @@ The proxy implements the following selected Solis-compatible holding registers. 
 | 33021 | DSP firmware subversion | Emulated |
 | 33029–33030 | Lifetime PV energy | Not populated by the V3.6 register-map function; reads as 0 |
 | 33035 | Daily PV energy | Not available; returns 0 |
-| 33057–33058 | Total PV input power | Not populated by the V3.6 register-map function; reads as 0 |
+| 33057–33058 | Total PV input power | Unsigned 32-bit watts, high word first; sum of available fresh AC/DC PV sources, filtered with a 10-second time-based EMA |
 | 33067 | Rated apparent power | Read from VE.Bus `/Ac/Out/NominalInverterPower`; value in 10 W steps (W ÷ 10), e.g. 48,900 W = 4,890 |
 | 33069 | HMI firmware subversion | Emulated |
 | 33121 | Battery operating status | Flow-provided status |
@@ -754,7 +754,7 @@ The proxy implements the following selected Solis-compatible holding registers. 
 | 33139 | Battery state of charge (SOC) | Percent |
 | 33140 | Battery state of health (SOH) | Percent; default 100 |
 | 33141 | Battery voltage | 0.01 V per count |
-| 33146–33147 | Home load | Unsigned 32-bit watts, high word first |
+| 33146–33147 | Home load | Unsigned 32-bit watts, high word first; sum of available fresh L1/L2/L3 measurements, filtered with a 10-second time-based EMA |
 | 33149–33150 | Battery power | Signed 32-bit watts, high word first; positive = charging, negative = discharging |
 | 33263–33264 | Grid power | Signed 32-bit watts, high word first; Solis sign convention (positive export, negative import) |
 | 35000 | Inverter phase type | `2030` = single-phase LV; `2050` = three-phase LV |
@@ -822,13 +822,15 @@ The proxy provides the corresponding Solis battery power representation and char
 
 ### PV power and home consumption
 
-PV power and home consumption are mapped from the available Victron measurements. The availability and accuracy of these values depend on the connected equipment and the configured Node-RED input paths.
+PV power is calculated from whichever fresh AC and DC PV sources are available. Home consumption is calculated from whichever fresh L1/L2/L3 measurements are available. Before the values are written to the Solis telemetry registers, PV and home consumption are independently smoothed with time-based exponential moving averages using `PV_FILTER_TAU_MS = 10000` and `HOUSE_FILTER_TAU_MS = 10000`. The first valid sample initializes each filter immediately. If its source value becomes unavailable or stale (older than 30 seconds), that filter is cleared and the next valid sample initializes it again. The rounded filtered values are exposed in `solis_view.pv` and `solis_view.load`; the corresponding raw values remain available as `solis_view.pvRaw` and `solis_view.loadRaw`. These filters apply to the Solis Modbus telemetry supplied to Tibber. The ESS controller reads the raw cached Victron measurements directly and is not affected by these filters. Availability and accuracy still depend on the connected equipment and configured Node-RED input paths.
 
 ## Data handling
 
 The proxy uses cached Victron measurements.
 
 - Cache timeout: 30 seconds.
+- The Solis PV registers 33057–33058 and home-load registers 33146–33147 use independent 10-second time-based EMA filters. The filters are reset when their source measurements are unavailable or stale.
+- The ESS controller uses the raw cached PV and household measurements; the telemetry filters do not add delay to the control loop.
 - Measurements older than the timeout are considered stale.
 - The dashboard indicates whether the data is currently live or stale.
 - FC3 and FC4 return the same mapped telemetry.
