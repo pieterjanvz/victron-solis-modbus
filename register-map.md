@@ -122,6 +122,20 @@ The controller decodes bits 4–5 of 44108. Grid field value 1 stores DisableCha
 
 When DisableCharge is active, positive battery charging targets are limited to available PV surplus. Negative (discharging) targets remain permitted. The project does not assert vendor enum meanings beyond the behavior implemented in this flow.
 
+## ESS controller: delayed House-to-Tibber ASK matching
+
+This behavior is part of the Node-RED ESS controller; it does not add or change a Solis Modbus register.
+
+Tibber may publish its battery-power ASK approximately 10 seconds after the corresponding House telemetry. The controller correlates the signed ASK with a timestamped history of the exact Modbus House value exposed as `solis_view.load` and published in registers 33146–33147. House is positive and the corresponding Tibber ASK is negative. The controller considers historical samples 8–12 seconds old, selects the one closest to 10 seconds, and accepts a match when the absolute signed difference is no more than 20 W:
+
+```js
+Math.abs(request + candidate.value) <= 20
+```
+
+A matched historical sample is removed from the history and cannot be reused. A match forces the ESS grid setpoint immediately to 0 W, bypassing the normal ramp and resetting both the ramp value and PI integral to zero.
+
+The controller status (`solis_control_view`) exposes `houseAskMatch`, `modbusHouseW`, `houseAskMatchedValue`, `houseAskAskW`, `houseAskMatchAgeMs`, `houseAskDifferenceW` and `gridpointForcedZero`. These are internal dashboard/status fields, not Modbus register addresses.
+
 ## Virtual write behavior
 
 - FC5 / FC15 write virtual coils.
