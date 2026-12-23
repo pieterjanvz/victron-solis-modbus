@@ -30,6 +30,9 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Supports limiting Tibber charging requests to available PV surplus when the Remote Dispatch `DisableCharge` request is active.
 - Treats PV as optional in the ESS controller; no fresh PV sources are interpreted as `0 W` and reported through `pvAvailable`.
 - Requires fresh household-load data according to the detected phase count: L1 for single-phase systems, L1/L2/L3 for three-phase systems.
+- Filters the Tibber ASK with a time-based EMA (30-second time constant); after 120 seconds without a changed ASK, the filtered value is set to the raw ASK.
+- Uses the filtered ASK for PI control while the dashboard indicator continues to show the raw Tibber request.
+- Applies a RatedPower-scaled grid-setpoint ramp of 4,000 W per 60 kW per 2-second output interval, with output rounding to proportional steps rounded to 50 W increments.
 - Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets PI state.
 - Includes four Victron Generic Temperature Sensor nodes in the main flow for Grid Setpoint, Grid Power, Tibber ASK and DC Battery Power.
 - Uses a 30-second freshness limit for cached source measurements.
@@ -62,7 +65,7 @@ External Modbus TCP client
 - Victron GX device running Venus OS with Node-RED installed and enabled.
 - Access to the Node-RED editor.
 - Victron Node-RED integration package `@victronenergy/node-red-contrib-victron` (flow export: `1.7.29`).
-- FlowFuse Dashboard 2.0 package `@flowfuse/node-red-dashboard` (flow export: `1.32.0`).
+- FlowFuse Dashboard 2.0 package `@flowfuse/node-red-dashboard` (flow export: `1.30.2`).
 - Network access for the Modbus TCP client.
 - SSH access to the GX device if port 502 forwarding is required.
 
@@ -127,7 +130,7 @@ The exported flow currently uses the following input services and paths. Device 
 | AC export current limit (Peak Shaving) | `com.victronenergy.settings` | `/Settings/CGwacs/AcExportLimit` |
 | MultiPlus GridLimit (AC input current limit) | `com.victronenergy.vebus/276` | `/Ac/In/1/CurrentLimit` |
 
-The service instance numbers shown above are examples from the exported flow, not universal identifiers. In V3.5 the grid-power input is configured for `com.victronenergy.grid/0` (grid meter; instance may differ per installation); installations using another grid meter must select the correct service instance. The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
+The service instance numbers shown above are examples from the exported flow, not universal identifiers. In V3.6 the grid-power input is configured for `com.victronenergy.grid/0` (grid meter; instance may differ per installation); installations using another grid meter must select the correct service instance. The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
 
 ## Port 502 access
 
@@ -547,7 +550,7 @@ The write log can display information such as:
 
 ## VRM virtual power sensors
 
-V3.5 integrates the four Victron Generic Temperature Sensor devices directly into the main `victron-solis-modbus.json` flow. The separate `VirtualTempSensors.json` import used with V3.4 is no longer required and is not included in the V3.5 branch.
+V3.6 integrates the four Victron Generic Temperature Sensor devices directly into the main `victron-solis-modbus.json` flow. The separate `VirtualTempSensors.json` import used with V3.4 is no longer required and is not included in the V3.6 branch.
 
 The four read-only monitoring sensors expose:
 
@@ -594,7 +597,7 @@ The supplied flow contains two Victron GUI virtual controls in the Modbus group:
 | Modbus ESS Control | Virtual switch, On / Off | Master enable for the active Victron ESS control function. Defaults to Off when no saved On state is restored. |
 | Modbus Power ask | Virtual indicator | Displays the signed Tibber power request when local control and external Remote Dispatch are both active; otherwise it displays zero with a status/unit message describing the control states. |
 
-There is no manual grid-setpoint slider in the V3.5 JSON. The former manual grid-setpoint path and its persistence are not part of this flow. The controller uses the Tibber target in Remote Dispatch registers 44106 and 44107 when all enable conditions are met.
+There is no manual grid-setpoint slider in the V3.6 JSON. The former manual grid-setpoint path and its persistence are not part of this flow. The controller uses the Tibber target in Remote Dispatch registers 44106 and 44107 when all enable conditions are met.
 
 ### ESS Control
 
@@ -653,13 +656,15 @@ The central enable is stored as solis_victron_control_enabled. Tibber control is
 
 The signed 32-bit Tibber power request is read from registers 44106 and 44107, high word first, and multiplied by 10 W.
 
-When central control is Off or Tibber Remote Dispatch is not active, the function resets its PI state, targets DESS payload 1, and clears the ESS grid-setpoint override by sending null when a clear is required. While Tibber control is active, it targets DESS payload 0 and controls the grid-setpoint override. The current flow does not apply a manual grid setpoint. V3.5 starts its grid-setpoint ramp from the current net household demand (`home load − PV`) rather than assuming a zero starting point. The ramp step is scaled proportionally to RatedPower using a reference of **13,500 W = 200 W per second**, with a minimum step of 100 W. For example, a 48,000 W system uses approximately 711 W per second. Small final grid setpoints are neutralised to zero using the same proportional reference (13,500 W RatedPower corresponds to a ±200 W deadband; a 48,000 W system uses approximately ±711 W).
+When central control is Off or Tibber Remote Dispatch is not active, the function resets its PI state, targets DESS payload 1, and clears the ESS grid-setpoint override by sending null when a clear is required. It also clears the ASK-filter state. While Tibber control is active, it targets DESS payload 0 and controls the grid-setpoint override. The current flow does not apply a manual grid setpoint. The requested grid setpoint is calculated from home load, PV power and the AC battery-power correction (`home load − PV + AC battery power`). The ramp starts from the last used grid setpoint; if no previous setpoint is available, it starts at 0 W. The ramp is applied every 2 seconds and scales with RatedPower: `GRID_RAMP_STEP_W = max(100, round(RatedPower × 4,000 / 60,000))`. This gives 4,000 W per 2 seconds at 60 kW RatedPower, 3,260 W per 2 seconds at 48.9 kW, and 900 W per 2 seconds at 13.5 kW. The ramp advances by the number of complete 2-second output intervals elapsed.
+
+The final grid setpoint is rounded upward to a RatedPower-dependent step. The step is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W with a minimum of 50 W. For example, 13.5 kW uses 50 W steps and 48.9 kW uses 200 W steps. After rounding, Peak Shaving / MultiGridLimit bounds are applied again. Values within the zero deadband are set to 0 W; that deadband scales as `RatedPower × 100 / 13,500` (minimum 1 W; 100 W fallback when RatedPower is unavailable).
 
 The Remote Dispatch failsafe timer is maintained by the Modbus server. When it expires, the server clears register 44100 and the controller no longer treats Tibber dispatch as active.
 
 ### PI controller and battery power
 
-The controller compares the requested battery power with measured Victron battery power. Positive battery power means charging; negative battery power means discharging. The error is the requested battery power minus measured battery power, with both values converted to AC using the configured 90% efficiency estimate. A 25 W deadband suppresses small errors. The proportional gain is `KP = 0.50` and the integral gain is `KI = 0.010`. The integral gain was reduced from `0.030` because Victron's physical response can lag behind the controller's setpoint changes, while Tibber may issue a new request after 10 seconds. Slower integral accumulation reduces the risk that the PI controller keeps increasing its correction before the previous setpoint has taken effect. Anti-windup limits integral accumulation when the correction or an active charging/grid limit saturates. A new Tibber target resets the integrator while retaining the current ramp position.
+The controller compares the filtered Tibber battery-power request with measured Victron battery power. Positive battery power means charging; negative battery power means discharging. The error is the filtered requested battery power minus measured battery power, with both values converted to AC using the configured 90% efficiency estimate. A 25 W deadband suppresses small errors. The proportional gain is `KP = 0.50` and the integral gain is `KI = 0.010`. The raw ASK is filtered with a time-based EMA using `ASK_FILTER_TAU_MS = 30,000` (30 seconds). Only a changed ASK value restarts the 120-second no-change timeout; after that timeout, the filtered value is set directly to the raw ASK. The function receives register values rather than a Tibber update ID or timestamp, so identical repeated updates cannot be distinguished from an unchanged ASK. The PI integrator is retained while the filtered target moves; it is not reset for each ASK change. It is reset when control is inactive or dispatch is disabled. Anti-windup limits integral accumulation when the correction or an active charging/grid limit saturates.
 
 The PI correction limit is scaled from RatedPower: `MAX_PI = round(10,000 × RatedPower / 60,000)`. The dashboard's **MAX Correction** field displays this limit in watts; for example, 13,500 W RatedPower gives 2,250 W, while 48,900 W gives 8,150 W. This is a controller correction limit, not the net-connection import/export limit.
 
@@ -739,9 +744,9 @@ The proxy implements the following selected Solis-compatible holding registers. 
 | 33003 | Protocol version | Emulated |
 | 33004–33019 | Emulated serial number | ASCII bytes; normally derived from the Cerbo GX `eth0` MAC address (`S2WLST` + MAC without separators). Uses `S2WLSTFAKE001` if no MAC-derived serial is available |
 | 33021 | DSP firmware subversion | Emulated |
-| 33029–33030 | Lifetime PV energy | Not populated by the V3.5 register-map function; reads as 0 |
+| 33029–33030 | Lifetime PV energy | Not populated by the V3.6 register-map function; reads as 0 |
 | 33035 | Daily PV energy | Not available; returns 0 |
-| 33057–33058 | Total PV input power | Not populated by the V3.5 register-map function; reads as 0 |
+| 33057–33058 | Total PV input power | Not populated by the V3.6 register-map function; reads as 0 |
 | 33067 | Rated apparent power | Read from VE.Bus `/Ac/Out/NominalInverterPower`; value in 10 W steps (W ÷ 10), e.g. 48,900 W = 4,890 |
 | 33069 | HMI firmware subversion | Emulated |
 | 33121 | Battery operating status | Flow-provided status |
@@ -858,7 +863,7 @@ The virtual Modbus interface is intended for monitoring and data integration. Th
 
 The current flow controls the ESS through the temporary Hub4 override at `/Overrides/Setpoint`; it does not change the permanent ESS Grid Setpoint setting. When upgrading from an older flow, verify that the permanent setting still has the intended value.
 
-A previous flow may also have left a Hub4 override active. V3.5 retains a reset Inject node that sends JSON `null` to the grid-setpoint, maximum-charge-power and maximum-discharge-power override paths to release those overrides when required. The V3.5 controller also clears the grid-setpoint override after its 60-second timeout for missing required household-load or battery-feedback data. The V3.4 directional ASK-based grid-setpoint boundary is no longer part of the V3.5 controller.
+A previous flow may also have left a Hub4 override active. V3.6 retains a reset Inject node that sends JSON `null` to the grid-setpoint, maximum-charge-power and maximum-discharge-power override paths to release those overrides when required. The V3.6 controller also clears the grid-setpoint override after its 60-second timeout for missing required household-load or battery-feedback data. The V3.4 directional ASK-based grid-setpoint boundary is no longer part of the V3.6 controller.
 
 ### Recovery procedure
 
@@ -869,7 +874,7 @@ If the system does not respond correctly to the controller, or ESS behaviour rem
 3. Allow the Cerbo GX and Node-RED flow to restart completely.
 4. Once the system is running normally again, set **Modbus ESS Control** back to **ON**.
 
-This procedure releases any potentially stuck Modbus ESS control state and allows the V3.5 controller to initialise again from a clean start.
+This procedure releases any potentially stuck Modbus ESS control state and allows the V3.6 controller to initialise again from a clean start.
 ## License
 
 This project is released under the MIT License.
