@@ -32,6 +32,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Requires fresh household-load data according to the detected phase count: L1 for single-phase systems, L1/L2/L3 for three-phase systems.
 - Filters the Tibber ASK with a time-based EMA (2-second time constant); after 120 seconds without a changed ASK, the filtered value is set to the raw ASK.
 - Uses the filtered ASK for PI control while the dashboard indicator continues to show the raw Tibber request.
+- Detects delayed Tibber ASK values by matching the signed request against historical Modbus House telemetry (`solis_view.load`), with a 10-second target delay and 20 W tolerance; a matched sample is consumed once and the grid setpoint is forced immediately to 0 W.
 - Applies a RatedPower-scaled grid-setpoint ramp of 4,000 W per 60 kW per 2-second output interval, with output rounding to proportional steps rounded to 50 W increments.
 - Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets PI state.
 - Includes four Victron Generic Temperature Sensor nodes in the main flow for Grid Setpoint, Grid Power, Tibber ASK and DC Battery Power.
@@ -661,6 +662,18 @@ When central control is Off or Tibber Remote Dispatch is not active, the functio
 The final grid setpoint is rounded upward to a RatedPower-dependent step. The step is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W with a minimum of 50 W. For example, 13.5 kW uses 50 W steps and 48.9 kW uses 200 W steps. After rounding, Peak Shaving / MultiGridLimit bounds are applied again. Values within the zero deadband are set to 0 W; that deadband scales as `RatedPower × 200 / 13,500` (minimum 1 W; 200 W fallback when RatedPower is unavailable).
 
 The Remote Dispatch failsafe timer is maintained by the Modbus server. When it expires, the server clears register 44100 and the controller no longer treats Tibber dispatch as active.
+
+### Delayed House-to-Tibber ASK matching
+
+Tibber can publish its ASK roughly 10 seconds after the corresponding House value. The controller therefore keeps a short timestamped history of the exact House value exposed through `solis_view.load` and the virtual Solis Modbus input registers 33146–33147. It deliberately does not use the separately recalculated `homeW` value for this correlation.
+
+The House value is positive while the corresponding Tibber ASK is negative. A candidate is considered only when it is 8–12 seconds old, and the controller selects the candidate closest to 10 seconds. A match requires:
+
+```js
+Math.abs(request + candidate.value) <= 20
+```
+
+The matched history entry is removed immediately, so the same House sample cannot trigger another match. When a match is found, the controller bypasses the normal grid-setpoint ramp, sets the grid setpoint to exactly 0 W, and resets the ramp value and PI integral to zero. The dashboard status exposes the match flag, current Modbus House value, matched House value, ASK value, match age, difference and forced-zero state.
 
 ### PI controller and battery power
 
