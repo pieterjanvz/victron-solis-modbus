@@ -120,6 +120,14 @@ Finally, the four Generic Temperature Sensor devices for Grid Setpoint Override,
 
 The first V3.5 export exposed a mismatch in the Grid Setpoint monitoring sensor: it still read `solis_pi.out`, although the controller stores its ramp state as `solis_pi.rampOut` and publishes the calculated setpoint through `solis_control_view.gridSetpoint`. The sensor was corrected to read that controller-status field. It intentionally uses `gridSetpoint`, not `outputSetpoint`, because the latter can temporarily reflect the `-1 W` heartbeat pulse sent to maintain the Victron override. When control is inactive, the status field is `null`; the Generic Temperature Sensor helper maps missing values to `0 W`.
 
+## V3.6 — Smoothing the telemetry and refining the control response
+
+V3.6 adds a separate smoothing layer to the PV and household-consumption telemetry presented to Tibber. The register-map builder now applies independent time-based exponential moving averages with 10-second time constants to the combined fresh PV sources and the available household phase measurements. The filtered values are written to Solis registers 33057–33058 (PV) and 33146–33147 (home load). The raw values remain available in `solis_view` as `pvRaw` and `loadRaw`, while the filtered values are exposed as `pv` and `load`. A filter starts from the first valid measurement and is cleared when its source becomes unavailable or stale.
+
+An important design distinction is that this smoothing is limited to the Solis telemetry offered to Tibber. The Victron ESS controller continues to read the raw cached PV and household measurements directly. The new filters therefore reduce short-term variation in the values Tibber polls without adding smoothing delay to the local control loop.
+
+The ASK filter in the V3.6 controller uses a 2-second EMA time constant and retains the 120-second no-change timeout: after that timeout, the filtered ASK is synchronised to the raw request. The controller also uses its RatedPower-scaled grid-setpoint ramp, proportional output rounding and RatedPower-scaled zero-setpoint deadband. The V3.6 values documented by the flow are a 200 W reference deadband at 13.5 kW RatedPower, with a 200 W fallback when RatedPower is unavailable.
+
 ## The evolution in perspective
 
 Looking back, the development follows a clear progression.
@@ -142,5 +150,6 @@ The following release branches preserve the project documentation as it evolved:
 - [V3.3](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.3)
 - [V3.4](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.4)
 - [V3.5](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.5)
+- [V3.6](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.6)
 
 *The documented release sequence has no V2.1 branch.*
