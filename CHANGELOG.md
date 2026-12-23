@@ -10,8 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 ### Added
 
+- **Smoothed PV and household telemetry for Tibber**
+  - Added independent time-based EMA filters with 10-second time constants for PV production and household consumption before they are written to Solis registers 33057–33058 and 33146–33147.
+  - The raw measurements remain available in `solis_view` as `pvRaw` and `loadRaw`; the filtered values are exposed as `pv` and `load`.
+  - The ESS controller continues to use raw cached Victron measurements, so these telemetry filters do not alter its control loop.
+
 - **Time-based Tibber ASK filtering**
-  - Added an exponential moving average (EMA) for the Tibber battery-power request, using a 30-second time constant.
+  - Added an exponential moving average (EMA) for the Tibber battery-power request, using a 2-second time constant.
   - If the raw ASK has not changed for 120 seconds, the filtered value is synchronised directly to the raw ASK to remove any remaining filter lag.
   - Exposed the raw ASK, filtered ASK, filter age, time constant and timeout in the controller status. The indicator continues to show the raw Tibber ASK.
 
@@ -28,8 +33,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
   - This results in 50 W increments at 13.5 kW RatedPower and 200 W increments at 48.9 kW RatedPower.
 
 - **RatedPower-scaled zero-setpoint deadband**
-  - Reduced the reference deadband to 100 W at 13,500 W RatedPower, scaling proportionally with RatedPower.
-  - If RatedPower is unavailable, the controller uses a 100 W fallback.
+  - Uses a reference deadband of 200 W at 13,500 W RatedPower, scaling proportionally with RatedPower.
+  - If RatedPower is unavailable, the controller uses a 200 W fallback.
 
 - **ASK filter lifecycle**
   - The ASK filter state is cleared when central ESS control is Off or Tibber Remote Dispatch is inactive.
