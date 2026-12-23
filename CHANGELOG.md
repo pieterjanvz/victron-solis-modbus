@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 ## [Unreleased]
 
+## [V3.6] - 2026-12-23
+
+### Added
+
+- **Time-based Tibber ASK filtering**
+  - Added an exponential moving average (EMA) for the Tibber battery-power request, using a 30-second time constant.
+  - If the raw ASK has not changed for 120 seconds, the filtered value is synchronised directly to the raw ASK to remove any remaining filter lag.
+  - Exposed the raw ASK, filtered ASK, filter age, time constant and timeout in the controller status. The indicator continues to show the raw Tibber ASK.
+
+### Changed
+
+- **RatedPower-scaled grid-setpoint ramp**
+  - Replaced the previous ramp behaviour with a proportional ramp of 4,000 W per 60 kW RatedPower per 2-second output interval, with a minimum step of 100 W.
+  - The ramp advances by the number of complete 2-second output intervals elapsed.
+  - The ramp starts from the last used grid setpoint, or from 0 W if no previous setpoint is available.
+
+- **Proportional grid-setpoint rounding**
+  - The final grid setpoint is rounded upward in RatedPower-dependent increments.
+  - The increment is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W, with a minimum increment of 50 W.
+  - This results in 50 W increments at 13.5 kW RatedPower and 200 W increments at 48.9 kW RatedPower.
+
+- **RatedPower-scaled zero-setpoint deadband**
+  - Reduced the reference deadband to 100 W at 13,500 W RatedPower, scaling proportionally with RatedPower.
+  - If RatedPower is unavailable, the controller uses a 100 W fallback.
+
+- **ASK filter lifecycle**
+  - The ASK filter state is cleared when central ESS control is Off or Tibber Remote Dispatch is inactive.
+
 ## [V3.5] - 2026-12-22
 
 ### Added
@@ -193,7 +221,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
   - Added a dashboard for PV, grid, battery and household measurements, including battery SOC/SOH and stale-data indication.
   - Added Modbus request logging; write attempts were rejected because the initial proxy was read-only.
 
-[Unreleased]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.5...HEAD
+[Unreleased]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.6...HEAD
+[V3.6]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.5...V3.6
 [V3.5]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.4...V3.5
 [V3.4]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.3...V3.4
 [V3.3]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.2...V3.3
