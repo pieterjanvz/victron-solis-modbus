@@ -132,6 +132,22 @@ The controller also accounts for the timing difference between the House telemet
 
 A matched history entry is consumed so it cannot be reused. This correlation is treated as a special gridpoint condition: the controller bypasses its normal ramp and immediately sets the grid setpoint to exactly 0 W. It also resets the ramp state and PI integral, preventing the previous control correction from carrying through the forced-zero event. The match flag, measured and matched House values, ASK, age, difference and forced-zero state are available in the controller status for dashboard diagnostics.
 
+## V3.7 — Separating PV-only charging from grid charging
+
+V3.7 revises the active Tibber-to-Victron controller after the earlier control behaviour proved too dependent on filtering and a RatedPower-scaled output ramp. The controller now uses the raw signed Tibber ASK directly; the V3.6 ASK EMA filter and its 120-second no-change timeout have been removed.
+
+The grid setpoint is built from two distinct parts. The house-load-minus-PV component is followed directly, while the battery contribution is ramped in 10 W steps at up to 1,000 W per second. This makes the ramp act on the requested battery contribution instead of slowing changes in the underlying household/PV balance. The final setpoint is rounded to 10 W and constrained by the effective import/export limits. A fixed ±100 W deadband neutralises small residual setpoints to exactly zero.
+
+A slow correction based on measured grid power was added to compensate for persistent differences between the calculated and measured power balance. It uses a 30-second time constant and is limited to ±1,000 W. This grid correction is separate from the battery-power correction.
+
+The most important control distinction in V3.7 is the explicit handling of the Remote Dispatch GridCharge setting. When Tibber sends a positive charging request and GridCharge is ON, the controller may charge from the grid, within the configured import limit. When GridCharge is OFF, a positive request becomes PV-only: charging is limited to available PV surplus, grid charging is blocked, and the battery is not allowed to discharge in response to that positive request. Negative ASK continues to permit normal discharge control.
+
+At zero ASK, the controller uses a separate low-gain correction (`KI_ZERO = 0.05`) to bring measured battery power towards zero. That correction is limited to ±300 W, allowing a small amount of additional grid import to eliminate residual battery flow. Normal negative-ASK and GridCharge-enabled operation use `KI = 0.1`; the previous proportional `KP` term is no longer used.
+
+V3.7 also widens the delayed House/PV-to-ASK matching tolerance from 20 W to 100 W while retaining the 8–12 second candidate window around a 10-second target delay. The history sample is consumed once. A match now ramps the grid setpoint towards zero instead of forcing an abrupt zero transition, and it cannot override the PV-only rule for a positive ASK when GridCharge is OFF.
+
+The Modbus telemetry smoothing introduced in V3.6 remains in place: PV is filtered with a 10-second time constant and household consumption with a 3-second time constant before being exposed to Tibber. These filters remain separate from the local controller, which continues to use fresh raw Victron source measurements.
+
 ## The evolution in perspective
 
 Looking back, the development follows a clear progression.
@@ -155,5 +171,6 @@ The following release branches preserve the project documentation as it evolved:
 - [V3.4](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.4)
 - [V3.5](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.5)
 - [V3.6](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.6)
+- [V3.7](https://github.com/pieterjanvz/victron-solis-modbus/tree/V3.7)
 
 *The documented release sequence has no V2.1 branch.*
