@@ -37,7 +37,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Uses a slow grid-power correction (30-second time constant, maximum ±1,000 W) to compensate for differences between measured grid power and the calculated power balance.
 - Separates charging behaviour by Remote Dispatch GridCharge mode: positive ASK with GridCharge OFF is restricted to available PV surplus and cannot cause grid charging or battery discharge; positive ASK with GridCharge ON can request grid charging within the configured limits.
 - At zero ASK, regulates measured battery power towards 0 W with a low-gain correction (KI_ZERO = 0.05) limited to ±300 W. Normal negative-ASK discharge and GridCharge-enabled control use KI = 0.1.
-- Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets PI state.
+- Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets controller correction state.
 - Includes four Victron Generic Temperature Sensor nodes in the main flow for Grid Setpoint, Grid Power, Tibber ASK and DC Battery Power.
 - Uses a 30-second freshness limit for cached source measurements.
 
