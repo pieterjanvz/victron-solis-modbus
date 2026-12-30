@@ -2,7 +2,7 @@
 
 A Node-RED based virtual Solis S6-EH1P / S6-EH3P Modbus TCP interface using live data from a Victron GX device running Venus OS.
 
-This project converts live Victron system measurements into Solis-compatible Modbus registers and emulates the Solis Remote Dispatch register area in virtual storage. Alongside the Modbus proxy, the Node-RED flow provides an active ESS control layer. When the central ESS Control switch and Tibber Remote Dispatch are both active, the controller uses PI regulation to translate the signed Tibber battery-power request into a Victron ESS grid-setpoint override and manages DESS mode. The controller also applies the Remote Dispatch grid-charge setting, Victron Peak Shaving limits and the MultiPlus GridLimit fallback. Its PI loop uses fresh battery feedback, phase-aware household-load measurements, optional PV data, a RatedPower-scaled ramp and a 60-second timeout for missing required measurements. The register-map builder applies separate time-based EMA filters to PV production (10 seconds) and household consumption (3 seconds) before exposing those two measurements to Tibber. The raw measurements remain available in the internal view, and the Victron ESS controller continues to use the unfiltered source measurements. The dashboard exposes the Remote Dispatch registers and internal control status, including the calculated and most recently offered grid setpoint. Modbus writes are stored in the proxy's virtual register/coil area; the Modbus server itself never forwards those writes to Victron. The separate ESS control layer can issue Victron commands when enabled. This project provides a virtual Solis-compatible interface combined with active Victron battery control. It does not communicate with a physical Solis inverter.
+This project converts live Victron system measurements into Solis-compatible Modbus registers and emulates the Solis Remote Dispatch register area in virtual storage. Alongside the Modbus proxy, the Node-RED flow provides an active ESS control layer. When the central ESS Control switch and Tibber Remote Dispatch are both active, the controller translates the signed Tibber battery-power request into a Victron ESS grid-setpoint override and manages DESS mode using feed-forward, integral battery-power correction and measured-grid feedback. The controller also applies the Remote Dispatch grid-charge setting, Victron Peak Shaving limits and the MultiPlus GridLimit fallback. Its control loop uses fresh battery feedback, phase-aware household-load measurements, optional PV data, a battery-contribution ramp and a 60-second timeout for missing required measurements. The register-map builder applies separate time-based EMA filters to PV production (10 seconds) and household consumption (3 seconds) before exposing those two measurements to Tibber. The raw measurements remain available in the internal view, and the Victron ESS controller continues to use the unfiltered source measurements. The dashboard exposes the Remote Dispatch registers and internal control status, including the calculated and most recently offered grid setpoint. Modbus writes are stored in the proxy's virtual register/coil area; the Modbus server itself never forwards those writes to Victron. The separate ESS control layer can issue Victron commands when enabled. This project provides a virtual Solis-compatible interface combined with active Victron battery control. It does not communicate with a physical Solis inverter.
 
 ## Features
 
@@ -28,7 +28,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Emulates Remote Dispatch registers 44100–44199 in virtual storage only.
 - Includes a Node-RED control layer that interprets Tibber Remote Dispatch settings and can write DESS control and the ESS grid-setpoint override to Victron.
 - Supports limiting Tibber charging requests to available PV surplus when the Remote Dispatch `DisableCharge` request is active.
-- Treats PV as optional in the ESS controller; no fresh PV sources are interpreted as `0 W` and reported through `pvAvailable`.
+- Treats PV as optional in the ESS controller; no fresh PV sources are interpreted as `0 W` and treated as `0 W`.
 - Requires fresh household-load data according to the detected phase count: L1 for single-phase systems, L1/L2/L3 for three-phase systems.
 - Uses the raw signed Tibber ASK directly; the V3.6 ASK EMA filter and 120-second synchronisation timer are no longer used.
 - Uses a 10 W internal setpoint step and a 1,000 W/s ramp for the battery contribution; the house-minus-PV feed-forward component is followed directly.
@@ -485,7 +485,7 @@ The Tibber-regeling panel displays the internal state saved by the Tibber Batter
 - Calculated grid setpoint and most recently offered output setpoint.
 - Heartbeat state.
 - Peak import and export limits.
-- RatedPower, maximum PI correction and phase count.
+- RatedPower and phase count.
 - DisableCharge and Grid Charge mode.
 - Timestamp of the last stored control status.
 
@@ -676,13 +676,13 @@ Math.abs(request + candidate.value) <= 100
 
 The matched history entry is removed immediately, so the same sample cannot trigger another match. When a match is found, the controller ramps the grid setpoint towards exactly 0 W instead of making an abrupt setpoint jump. A positive ASK with GridCharge OFF is an explicit exception: the PV-only charging rule takes precedence and a House/ASK match cannot override it.
 
-### PI controller and battery power
+### Battery-power correction and control
 
-The controller reads the raw signed Tibber battery-power request and measured Victron DC battery power. Positive battery power means charging; negative battery power means discharging. The normal integral correction uses `KI = 0.1`. For zero ASK, a separate low-gain correction (`KI_ZERO = 0.05`) regulates measured battery power towards 0 W and is limited to ±300 W, allowing a small amount of additional grid import to correct residual battery flow. There is no proportional `KP` term and no ASK EMA filter in V3.7.
+The controller reads the raw signed Tibber battery-power request and measured Victron DC battery power. Positive battery power means charging; negative battery power means discharging. The normal integral correction uses `KI = 0.1`. For zero ASK, a separate low-gain correction (`KI_ZERO = 0.05`) regulates measured battery power towards 0 W and is limited to ±300 W, allowing a small amount of additional grid import to correct residual battery flow. There is no proportional `KP` term and no ASK EMA filter in V3.7. The battery-power error is evaluated on the DC side; the feed-forward target is converted to the AC grid-setpoint contribution using the 90% efficiency assumption and a 50 W idle-loss allowance.
 
 Feed-forward and correction behaviour depends on the Remote Dispatch GridCharge field. With positive ASK and GridCharge ON, the controller can request charging from the grid, subject to the effective import limit. With positive ASK and GridCharge OFF, charging is limited to available PV surplus; the controller clears any negative battery contribution so it cannot discharge the battery in response to a positive charging request. With negative ASK, normal discharge control remains available. At zero ASK, the controller targets zero battery power.
 
-The PI function is triggered every second. Source measurements are considered fresh for up to 30 seconds. PV is optional: if no PV source is fresh, the controller uses `0 W` and sets `pvAvailable` to `false`; missing PV does not start the missing-data timeout. Household load is mandatory and phase-aware: single-phase operation requires fresh L1 data, while three-phase operation requires fresh L1, L2 and L3 data. Battery DC feedback is also mandatory for PI calculation. If household-load or battery-feedback data is missing, the controller holds the last normal grid setpoint for up to 60 seconds. Once the timeout expires, it clears the grid-setpoint override and resets PI state. When valid required data returns, the missing-data timer is reset.
+The ESS control function is triggered every second. Source measurements are considered fresh for up to 30 seconds. PV is optional: if no PV source is fresh, the controller uses `0 W` and sets `pvAvailable` to `false`; missing PV does not start the missing-data timeout. Household load is mandatory and phase-aware: single-phase operation requires fresh L1 data, while three-phase operation requires fresh L1, L2 and L3 data. Battery DC feedback is also mandatory for the control calculation. If household-load or battery-feedback data is missing, the controller holds the last normal grid setpoint for up to 60 seconds. Once the timeout expires, it clears the grid-setpoint override and resets controller correction state. When valid required data returns, the missing-data timer is reset.
 
 ### Remote Dispatch register 44108 and DisableCharge
 
@@ -758,7 +758,7 @@ The proxy implements the following selected Solis-compatible holding registers. 
 | 33003 | Protocol version | Emulated |
 | 33004–33019 | Emulated serial number | ASCII bytes; normally derived from the Cerbo GX `eth0` MAC address (`S2WLST` + MAC without separators). Uses `S2WLSTFAKE001` if no MAC-derived serial is available |
 | 33021 | DSP firmware subversion | Emulated |
-| 33029–33030 | Lifetime PV energy | Not populated by the V3.6 register-map function; reads as 0 |
+| 33029–33030 | Lifetime PV energy | Not populated by the V3.7 register-map function; reads as 0 |
 | 33035 | Daily PV energy | Not available; returns 0 |
 | 33057–33058 | Total PV input power | Unsigned 32-bit watts, high word first; sum of available fresh AC/DC PV sources, filtered with a 10-second time-based EMA |
 | 33067 | Rated apparent power | Read from VE.Bus `/Ac/Out/NominalInverterPower`; value in 10 W steps (W ÷ 10), e.g. 48,900 W = 4,890 |
