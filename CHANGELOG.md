@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 ## [Unreleased]
 
+## [V3.7] - 2026-12-30
+
+### Changed
+- **Reworked Tibber battery control**
+  - Removed the V3.6 2-second ASK EMA filter and 120-second no-change synchronisation. The controller now uses the raw signed Remote Dispatch request.
+  - Replaced the RatedPower-scaled grid-setpoint ramp and proportional output rounding with a 10 W internal step and a 1,000 W/s ramp applied to the battery contribution. The house-minus-PV feed-forward component is followed directly.
+  - Added a slow measured-grid-power correction with a 30-second time constant and a maximum offset of ±1,000 W.
+  - Replaced the RatedPower-scaled zero deadband with a fixed ±100 W deadband on the final grid setpoint.
+  - Uses `KI = 0.1` for normal negative-ASK / GridCharge-enabled regulation. Removed the previous PI `KP` term.
+  - Added a dedicated zero-ASK correction using `KI_ZERO = 0.05`, limited to ±300 W, to bring measured battery power towards zero.
+
+- **Explicit GridCharge behaviour**
+  - Positive ASK with GridCharge ON can request grid charging, subject to the effective import limit.
+  - Positive ASK with GridCharge OFF is restricted to available PV surplus. It cannot cause grid charging or battery discharge.
+  - Negative ASK continues to allow normal battery discharge control.
+
+- **Delayed House/PV correlation**
+  - Matches the signed Tibber ASK against historical filtered House telemetry minus PV in an 8–12 second window around 10 seconds.
+  - Increased the match tolerance from 20 W to 100 W.
+  - A matched sample is consumed once; the controller ramps the grid setpoint towards 0 W. Positive ASK with GridCharge OFF remains governed by PV-only charging and ignores a match override.
+
+### Retained
+- Independent PV and household telemetry EMA filters for the Modbus values exposed to Tibber (10-second PV and 3-second House time constants); the local ESS controller continues to use fresh raw Victron measurements.
+- Optional PV handling, phase-aware household-load validation, 30-second source freshness and the 60-second timeout for missing required household-load or battery-feedback data.
+- Peak Shaving / MultiPlus GridLimit fallback, DESS feedback handling, virtual VRM sensors and the Remote Dispatch failsafe timer.
 ## [V3.6] - 2026-12-23
 
 ### Added
@@ -233,7 +258,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
   - Added a dashboard for PV, grid, battery and household measurements, including battery SOC/SOH and stale-data indication.
   - Added Modbus request logging; write attempts were rejected because the initial proxy was read-only.
 
-[Unreleased]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.6...HEAD
+[Unreleased]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.7...HEAD
+[V3.7]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.6...V3.7
 [V3.6]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.5...V3.6
 [V3.5]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.4...V3.5
 [V3.4]: https://github.com/pieterjanvz/victron-solis-modbus/compare/V3.3...V3.4
