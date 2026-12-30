@@ -30,10 +30,13 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Supports limiting Tibber charging requests to available PV surplus when the Remote Dispatch `DisableCharge` request is active.
 - Treats PV as optional in the ESS controller; no fresh PV sources are interpreted as `0 W` and reported through `pvAvailable`.
 - Requires fresh household-load data according to the detected phase count: L1 for single-phase systems, L1/L2/L3 for three-phase systems.
-- Filters the Tibber ASK with a time-based EMA (2-second time constant); after 120 seconds without a changed ASK, the filtered value is set to the raw ASK.
-- Uses the filtered ASK for PI control while the dashboard indicator continues to show the raw Tibber request.
-- Detects delayed Tibber ASK values by matching the signed request against historical Modbus House telemetry (`solis_view.load`), with a 10-second target delay and 20 W tolerance; a matched sample is consumed once and the grid setpoint is forced immediately to 0 W.
-- Applies a RatedPower-scaled grid-setpoint ramp of 4,000 W per 60 kW per 2-second output interval, with output rounding to proportional steps rounded to 50 W increments.
+- Uses the raw signed Tibber ASK directly; the V3.6 ASK EMA filter and 120-second synchronisation timer are no longer used.
+- Uses a 10 W internal setpoint step and a 1,000 W/s ramp for the battery contribution; the house-minus-PV feed-forward component is followed directly.
+- Matches delayed House/PV telemetry against the Tibber ASK in an 8–12 second window around 10 seconds, with a 100 W tolerance. A matched sample is consumed once and the grid setpoint is ramped towards 0 W.
+- Applies a fixed ±100 W deadband to the final grid setpoint.
+- Uses a slow grid-power correction (30-second time constant, maximum ±1,000 W) to compensate for differences between measured grid power and the calculated power balance.
+- Separates charging behaviour by Remote Dispatch GridCharge mode: positive ASK with GridCharge OFF is restricted to available PV surplus and cannot cause grid charging or battery discharge; positive ASK with GridCharge ON can request grid charging within the configured limits.
+- At zero ASK, regulates measured battery power towards 0 W with a low-gain correction (KI_ZERO = 0.05) limited to ±300 W. Normal negative-ASK discharge and GridCharge-enabled control use KI = 0.1.
 - Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets PI state.
 - Includes four Victron Generic Temperature Sensor nodes in the main flow for Grid Setpoint, Grid Power, Tibber ASK and DC Battery Power.
 - Uses a 30-second freshness limit for cached source measurements.
@@ -131,7 +134,7 @@ The exported flow currently uses the following input services and paths. Device 
 | AC export current limit (Peak Shaving) | `com.victronenergy.settings` | `/Settings/CGwacs/AcExportLimit` |
 | MultiPlus GridLimit (AC input current limit) | `com.victronenergy.vebus/276` | `/Ac/In/1/CurrentLimit` |
 
-The service instance numbers shown above are examples from the exported flow, not universal identifiers. In V3.6 the grid-power input is configured for `com.victronenergy.grid/0` (grid meter; instance may differ per installation); installations using another grid meter must select the correct service instance. The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
+The service instance numbers shown above are examples from the exported flow, not universal identifiers. In V3.7 the grid-power input is configured for `com.victronenergy.grid/0` (grid meter; instance may differ per installation); installations using another grid meter must select the correct service instance. The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
 
 ## Port 502 access
 
@@ -551,7 +554,7 @@ The write log can display information such as:
 
 ## VRM virtual power sensors
 
-V3.6 integrates the four Victron Generic Temperature Sensor devices directly into the main `victron-solis-modbus.json` flow. The separate `VirtualTempSensors.json` import used with V3.4 is no longer required and is not included in the V3.6 branch.
+V3.7 integrates the four Victron Generic Temperature Sensor devices directly into the main `victron-solis-modbus.json` flow. The separate `VirtualTempSensors.json` import used with V3.4 is not required.
 
 The four read-only monitoring sensors expose:
 
@@ -598,7 +601,7 @@ The supplied flow contains two Victron GUI virtual controls in the Modbus group:
 | Modbus ESS Control | Virtual switch, On / Off | Master enable for the active Victron ESS control function. Defaults to Off when no saved On state is restored. |
 | Modbus Power ask | Virtual indicator | Displays the signed Tibber power request when local control and external Remote Dispatch are both active; otherwise it displays zero with a status/unit message describing the control states. |
 
-There is no manual grid-setpoint slider in the V3.6 JSON. The former manual grid-setpoint path and its persistence are not part of this flow. The controller uses the Tibber target in Remote Dispatch registers 44106 and 44107 when all enable conditions are met.
+There is no manual grid-setpoint slider in the V3.7 JSON. The former manual grid-setpoint path and its persistence are not part of this flow. The controller uses the Tibber target in Remote Dispatch registers 44106 and 44107 when all enable conditions are met.
 
 ### ESS Control
 
@@ -657,29 +660,27 @@ The central enable is stored as solis_victron_control_enabled. Tibber control is
 
 The signed 32-bit Tibber power request is read from registers 44106 and 44107, high word first, and multiplied by 10 W.
 
-When central control is Off or Tibber Remote Dispatch is not active, the function resets its PI state, targets DESS payload 1, and clears the ESS grid-setpoint override by sending null when a clear is required. It also clears the ASK-filter state. While Tibber control is active, it targets DESS payload 0 and controls the grid-setpoint override. The current flow does not apply a manual grid setpoint. The requested grid setpoint is calculated from home load, PV power and the AC battery-power correction (`home load − PV + AC battery power`). The ramp starts from the last used grid setpoint; if no previous setpoint is available, it starts at 0 W. The ramp is applied every 2 seconds and scales with RatedPower: `GRID_RAMP_STEP_W = max(100, round(RatedPower × 4,000 / 60,000))`. This gives 4,000 W per 2 seconds at 60 kW RatedPower, 3,260 W per 2 seconds at 48.9 kW, and 900 W per 2 seconds at 13.5 kW. The ramp advances by the number of complete 2-second output intervals elapsed.
+When central control is Off or Tibber Remote Dispatch is not active, the function resets its controller state, targets DESS payload 1, and clears the ESS grid-setpoint override by sending `null` when a clear is required. V3.7 reads the signed Tibber ASK directly from registers 44106 and 44107; it no longer applies the V3.6 ASK EMA filter. While Tibber control is active, it targets DESS payload 0 and calculates the grid setpoint from measured house load, PV production and a controlled battery-power contribution. The house-minus-PV component is followed directly, while only the battery contribution is ramped. The ramp uses 10 W steps at a maximum rate of 1,000 W/s. The resulting grid setpoint is rounded to 10 W steps and constrained by the effective Peak Shaving / MultiPlus GridLimit import and export limits. A final fixed ±100 W deadband sends exactly 0 W for small residual setpoints.
 
-The final grid setpoint is rounded upward to a RatedPower-dependent step. The step is calculated from `RatedPower × 200 / 48,900`, then rounded to the nearest 50 W with a minimum of 50 W. For example, 13.5 kW uses 50 W steps and 48.9 kW uses 200 W steps. After rounding, Peak Shaving / MultiGridLimit bounds are applied again. Values within the zero deadband are set to 0 W; that deadband scales as `RatedPower × 200 / 13,500` (minimum 1 W; 200 W fallback when RatedPower is unavailable).
+The controller also applies a slow correction from measured grid power to compensate for persistent differences in the calculated and measured power balance. This correction uses a 30-second time constant and is limited to ±1,000 W. It is separate from the battery-power correction. The controller no longer uses the V3.6 RatedPower-scaled output ramp, proportional output rounding or RatedPower-scaled zero deadband.
 
 The Remote Dispatch failsafe timer is maintained by the Modbus server. When it expires, the server clears register 44100 and the controller no longer treats Tibber dispatch as active.
 
 ### Delayed House-to-Tibber ASK matching
 
-Tibber can publish its ASK roughly 10 seconds after the corresponding House value. The controller therefore keeps a short timestamped history of the exact House value exposed through `solis_view.load` and the virtual Solis Modbus input registers 33146–33147. It deliberately does not use the separately recalculated `homeW` value for this correlation.
-
-The House value is positive while the corresponding Tibber ASK is negative. A candidate is considered only when it is 8–12 seconds old, and the controller selects the candidate closest to 10 seconds. A match requires:
+Tibber can publish its ASK roughly 10 seconds after the corresponding House/PV telemetry. The controller keeps a timestamped history of the filtered House value from `solis_view.load` minus the current PV measurement. It compares this value with the signed Tibber ASK in an 8–12 second age window and selects the candidate closest to 10 seconds. A match requires:
 
 ```js
-Math.abs(request + candidate.value) <= 20
+Math.abs(request + candidate.value) <= 100
 ```
 
-The matched history entry is removed immediately, so the same House sample cannot trigger another match. When a match is found, the controller bypasses the normal grid-setpoint ramp, sets the grid setpoint to exactly 0 W, and resets the ramp value and PI integral to zero. The dashboard status exposes the match flag, current Modbus House value, matched House value, ASK value, match age, difference and forced-zero state.
+The matched history entry is removed immediately, so the same sample cannot trigger another match. When a match is found, the controller ramps the grid setpoint towards exactly 0 W instead of making an abrupt setpoint jump. A positive ASK with GridCharge OFF is an explicit exception: the PV-only charging rule takes precedence and a House/ASK match cannot override it.
 
 ### PI controller and battery power
 
-The controller compares the filtered Tibber battery-power request with measured Victron battery power. Positive battery power means charging; negative battery power means discharging. The error is the filtered requested battery power minus measured battery power, with both values converted to AC using the configured 90% efficiency estimate. A 25 W deadband suppresses small errors. The proportional gain is `KP = 0.50` and the integral gain is `KI = 0.010`. The raw ASK is filtered with a time-based EMA using `ASK_FILTER_TAU_MS = 2,000` (2 seconds). Only a changed ASK value restarts the 120-second no-change timeout; after that timeout, the filtered value is set directly to the raw ASK. The function receives register values rather than a Tibber update ID or timestamp, so identical repeated updates cannot be distinguished from an unchanged ASK. The PI integrator is retained while the filtered target moves; it is not reset for each ASK change. It is reset when control is inactive or dispatch is disabled. Anti-windup limits integral accumulation when the correction or an active charging/grid limit saturates.
+The controller reads the raw signed Tibber battery-power request and measured Victron DC battery power. Positive battery power means charging; negative battery power means discharging. The normal integral correction uses `KI = 0.1`. For zero ASK, a separate low-gain correction (`KI_ZERO = 0.05`) regulates measured battery power towards 0 W and is limited to ±300 W, allowing a small amount of additional grid import to correct residual battery flow. There is no proportional `KP` term and no ASK EMA filter in V3.7.
 
-The PI correction limit is scaled from RatedPower: `MAX_PI = round(10,000 × RatedPower / 60,000)`. The dashboard's **MAX Correction** field displays this limit in watts; for example, 13,500 W RatedPower gives 2,250 W, while 48,900 W gives 8,150 W. This is a controller correction limit, not the net-connection import/export limit.
+Feed-forward and correction behaviour depends on the Remote Dispatch GridCharge field. With positive ASK and GridCharge ON, the controller can request charging from the grid, subject to the effective import limit. With positive ASK and GridCharge OFF, charging is limited to available PV surplus; the controller clears any negative battery contribution so it cannot discharge the battery in response to a positive charging request. With negative ASK, normal discharge control remains available. At zero ASK, the controller targets zero battery power.
 
 The PI function is triggered every second. Source measurements are considered fresh for up to 30 seconds. PV is optional: if no PV source is fresh, the controller uses `0 W` and sets `pvAvailable` to `false`; missing PV does not start the missing-data timeout. Household load is mandatory and phase-aware: single-phase operation requires fresh L1 data, while three-phase operation requires fresh L1, L2 and L3 data. Battery DC feedback is also mandatory for PI calculation. If household-load or battery-feedback data is missing, the controller holds the last normal grid setpoint for up to 60 seconds. Once the timeout expires, it clears the grid-setpoint override and resets PI state. When valid required data returns, the missing-data timer is reset.
 
@@ -696,15 +697,15 @@ Register 44108 contains four two-bit fields:
 
 The controller reads bits 4–5 directly to determine the grid-charge mode while Tibber is active. The observed mapping in the current implementation is:
 
-- 1: Grid Charge ON; solis_disable_charge is set to 0.
-- 2: Grid Charge OFF; solis_disable_charge is set to 1.
-- 0 or 3: not assigned a confirmed vendor meaning; the previously stored solis_disable_charge state is retained.
+- 1: Grid Charge ON; `solis_disable_charge` is set to 0.
+- 2: Grid Charge OFF; `solis_disable_charge` is set to 1.
+- 0 or 3: not assigned a confirmed vendor meaning; the previously stored `solis_disable_charge` state is retained.
 
-When DisableCharge is active, positive battery charging targets are limited to available PV surplus:
+With GridCharge OFF, a positive ASK is handled as PV-only charging:
 
 PV surplus = max(0, PV power − home load)
 
-The limitation applies to charging; a negative battery-power target (discharging) is not blocked. The flow does not expose a separate DisableCharge output or a minimum-discharge-SOC output. Register 44109 remains virtual and is not connected to a Victron minimum-SOC setting.
+The controller will not charge from the grid and will not discharge the battery for a positive ASK. With GridCharge ON, a positive ASK may request grid charging within the configured import limit. Negative ASK continues to use the normal discharge controller. The flow does not expose a separate DisableCharge output or a minimum-discharge-SOC output. Register 44109 remains virtual and is not connected to a Victron minimum-SOC setting.
 
 ### Control safety and commissioning
 
@@ -878,7 +879,7 @@ The virtual Modbus interface is intended for monitoring and data integration. Th
 
 The current flow controls the ESS through the temporary Hub4 override at `/Overrides/Setpoint`; it does not change the permanent ESS Grid Setpoint setting. When upgrading from an older flow, verify that the permanent setting still has the intended value.
 
-A previous flow may also have left a Hub4 override active. V3.6 retains a reset Inject node that sends JSON `null` to the grid-setpoint, maximum-charge-power and maximum-discharge-power override paths to release those overrides when required. The V3.6 controller also clears the grid-setpoint override after its 60-second timeout for missing required household-load or battery-feedback data. The V3.4 directional ASK-based grid-setpoint boundary is no longer part of the V3.6 controller.
+A previous flow may also have left a Hub4 override active. V3.7 retains a reset Inject node that sends JSON `null` to the grid-setpoint, maximum-charge-power and maximum-discharge-power override paths to release those overrides when required. The V3.7 controller also clears the grid-setpoint override after its 60-second timeout for missing required household-load or battery-feedback data. The V3.4 directional ASK-based grid-setpoint boundary is no longer part of the V3.7 controller.
 
 ### Recovery procedure
 
@@ -889,7 +890,7 @@ If the system does not respond correctly to the controller, or ESS behaviour rem
 3. Allow the Cerbo GX and Node-RED flow to restart completely.
 4. Once the system is running normally again, set **Modbus ESS Control** back to **ON**.
 
-This procedure releases any potentially stuck Modbus ESS control state and allows the V3.6 controller to initialise again from a clean start.
+This procedure releases any potentially stuck Modbus ESS control state and allows the V3.7 controller to initialise again from a clean start.
 ## License
 
 This project is released under the MIT License.
