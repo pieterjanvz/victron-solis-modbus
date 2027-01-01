@@ -35,7 +35,7 @@ This project converts live Victron system measurements into Solis-compatible Mod
 - Matches delayed House/PV telemetry against the Tibber ASK in an 8–12 second window around 10 seconds, with a 100 W tolerance. A matched sample is consumed once and the grid setpoint is ramped towards 0 W.
 - Applies a fixed ±100 W deadband to the final grid setpoint.
 - Uses a slow grid-power correction (30-second time constant, maximum ±1,000 W) to compensate for differences between measured grid power and the calculated power balance.
-- Separates charging behaviour by Remote Dispatch GridCharge mode: positive ASK with GridCharge OFF is restricted to available PV surplus and cannot cause grid charging or battery discharge; positive ASK with GridCharge ON can request grid charging within the configured limits.
+- Separates charging behaviour by Remote Dispatch GridCharge mode: positive ASK when GridCharge is not ON is restricted to available PV surplus and cannot cause grid charging or battery discharge; only GridCharge value `1` enables positive-ASK grid charging within the configured limits.
 - At zero ASK, regulates measured battery power towards 0 W with a low-gain correction (KI_ZERO = 0.05) limited to ±300 W. Normal negative-ASK discharge and GridCharge-enabled control use KI = 0.1.
 - Holds the last grid setpoint for up to 60 seconds when required household-load or battery-feedback data is missing, then clears the override and resets controller correction state.
 - Includes four Victron Generic Temperature Sensor nodes in the main flow for Grid Setpoint, Grid Power, Tibber ASK and DC Battery Power.
@@ -479,7 +479,7 @@ The dispatch indicator is based on the virtual register state and failsafe timer
 
 The Tibber-regeling panel displays the internal state saved by the Tibber Battery Control – Victron ESS function:
 
-- Control state (Actief, OFF, Geen Tibber or Wacht op meetgegevens).
+- Control state (Actief, Uitgeschakeld, Geen Tibber, Wacht op Solis, Wacht op meetdata, Meetdata ontbreekt or Geen netlimiet).
 - Tibber power request.
 - Measured battery power, PV power/surplus and home load.
 - Calculated grid setpoint and most recently offered output setpoint.
@@ -706,7 +706,7 @@ For control calculations, every value other than `1` is treated as PV-only for a
 
 With GridCharge not ON, a positive ASK is handled as PV-only charging:
 
-PV surplus = max(0, PV power − home load)
+PV surplus = max(0, PV power − home load − grid correction offset)
 
 The controller will not charge from the grid and will not discharge the battery for a positive ASK. With GridCharge ON, a positive ASK may request grid charging within the configured import limit. Negative ASK continues to use the normal discharge controller. The flow does not expose a separate DisableCharge output or a minimum-discharge-SOC output. Register 44109 remains virtual and is not connected to a Victron minimum-SOC setting.
 
@@ -721,7 +721,7 @@ Before enabling control on a live installation:
 5. Check the cached Victron AC input and export current limits and the resulting Peak Shaving limits.
 6. Start with Modbus ESS Control Off. Enable it only after the input values and output connections have been checked.
 
-The PI limits, stale-data checks and Peak Shaving calculations are software safeguards. They do not replace Victron, inverter, BMS or electrical protections.
+The controller limits, integral-correction logic, stale-data checks and Peak Shaving calculations are software safeguards. They do not replace Victron, inverter, BMS or electrical protections.
 
 ## Modbus function codes
 
