@@ -1,6 +1,6 @@
 # Modbus Register Map
 
-This document describes the register mapping implemented by the V3.6 Node-RED flow. It emulates selected Solis S6-EH1P / S6-EH3P registers using Victron GX measurements. It is a virtual interface and does not communicate with a physical Solis inverter.
+This document describes the register mapping implemented by the V3.7 Node-RED flow. It emulates selected Solis S6-EH1P / S6-EH3P registers using Victron GX measurements. It is a virtual interface and does not communicate with a physical Solis inverter.
 
 ## General information
 
@@ -75,7 +75,7 @@ Measurements are cached with timestamps and are considered fresh for 30 seconds.
 
 | Measurement | Service and D-Bus path in supplied flow |
 |---|---|
-| Grid power | com.victronenergy.grid/0 — /Ac/Power |
+| Grid power | com.victronenergy.grid/30 (EM540 Grid) — /Ac/Power |
 | AC PV 1 / 2 | com.victronenergy.pvinverter/20 and /21 — /Ac/Power |
 | DC PV 1 / 2 | com.victronenergy.solarcharger/277 and /278 — /Yield/Power |
 | AC PV lifetime energy | PV inverter services — /Ac/Energy/Forward |
@@ -89,6 +89,9 @@ Measurements are cached with timestamps and are considered fresh for 30 seconds.
 | Minimum SOC | com.victronenergy.settings — /Settings/CGwacs/BatteryLife/MinimumSocLimit |
 | Phase count | com.victronenergy.vebus/276 — /Ac/NumberOfPhases |
 | RatedPower source | com.victronenergy.vebus/276 — /Ac/Out/NominalInverterPower |
+| AC input current limit | com.victronenergy.settings — /Settings/CGwacs/AcInputLimit |
+| AC export current limit | com.victronenergy.settings — /Settings/CGwacs/AcExportLimit |
+| MultiPlus GridLimit fallback | com.victronenergy.vebus/276 — /Ac/In/1/CurrentLimit |
 
 Service instance numbers are those in the exported flow and can differ between installations. Check actual Venus OS services and paths when adapting the flow.
 
@@ -118,23 +121,23 @@ The controller considers Remote Dispatch active only when 44100 = 1, 44105 = 2 a
 
 ### Grid-charge field
 
-The controller decodes bits 4–5 of 44108. Grid field value 1 stores DisableCharge = 0; value 2 stores DisableCharge = 1. Other values leave the previous stored state unchanged.
+The controller decodes bits 4–5 of 44108 while Tibber dispatch is active. Grid field value `1` stores `solis_disable_charge = 0` and is the only value that permits grid charging for a positive ASK. Value `2` stores `solis_disable_charge = 1`. Values `0` and `3` leave the previously stored `solis_disable_charge` state unchanged; the dashboard labels `0` as OFF and `3` as unknown.
 
-When DisableCharge is active, positive battery charging targets are limited to available PV surplus. Negative (discharging) targets remain permitted. The project does not assert vendor enum meanings beyond the behavior implemented in this flow.
+For the actual positive-ASK control path, every value other than `1` is treated as PV-only: charging is limited to available PV surplus, grid charging is blocked and the battery is not allowed to discharge in response to that positive request. Negative ASK remains eligible for normal discharge control. These are the behaviours implemented by the flow; the project does not assert vendor enum meanings beyond them.
 
 ## ESS controller: delayed House-to-Tibber ASK matching
 
 This behavior is part of the Node-RED ESS controller; it does not add or change a Solis Modbus register.
 
-Tibber may publish its battery-power ASK approximately 10 seconds after the corresponding House telemetry. The controller correlates the signed ASK with a timestamped history of the exact Modbus House value exposed as `solis_view.load` and published in registers 33146–33147. House is positive and the corresponding Tibber ASK is negative. The controller considers historical samples 8–12 seconds old, selects the one closest to 10 seconds, and accepts a match when the absolute signed difference is no more than 20 W:
+Tibber may publish its battery-power ASK approximately 10 seconds after the corresponding House telemetry. The controller stores a timestamped history value calculated as filtered `solis_view.load` minus the current raw PV total used by the controller. It compares the signed ASK with historical samples 8–12 seconds old, selects the candidate closest to 10 seconds, and accepts a match when the absolute signed difference is no more than 100 W:
 
 ```js
-Math.abs(request + candidate.value) <= 20
+Math.abs(request + candidate.value) <= 100
 ```
 
-A matched historical sample is removed from the history and cannot be reused. A match forces the ESS grid setpoint immediately to 0 W, bypassing the normal ramp and resetting both the ramp value and PI integral to zero.
+The selected candidate is consumed once even when it fails the tolerance, so it cannot be reused. A successful match ramps the grid setpoint towards 0 W; it does not bypass the ramp or immediately force zero. A positive ASK when GridCharge is not ON is an exception: the PV-only rule takes precedence and the match cannot override it.
 
-The controller status (`solis_control_view`) exposes `houseAskMatch`, `modbusHouseW`, `houseAskMatchedValue`, `houseAskAskW`, `houseAskMatchAgeMs`, `houseAskDifferenceW` and `gridpointForcedZero`. These are internal dashboard/status fields, not Modbus register addresses.
+The controller's match information is used internally for status and diagnostics; these fields are not Modbus register addresses.
 
 ## Virtual write behavior
 
