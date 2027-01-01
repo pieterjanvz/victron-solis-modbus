@@ -144,7 +144,7 @@ The most important control distinction in V3.7 is the explicit handling of the R
 
 At zero ASK, the controller uses a separate low-gain correction (`KI_ZERO = 0.05`) to bring measured battery power towards zero. That correction is limited to ±300 W, allowing a small amount of additional grid import to eliminate residual battery flow. Normal negative-ASK and GridCharge-enabled operation use `KI = 0.1`; the previous proportional `KP` term is no longer used.
 
-V3.7 also widens the delayed House/PV-to-ASK matching tolerance from 20 W to 100 W while retaining the 8–12 second candidate window around a 10-second target delay. The history sample is consumed once. A match now ramps the grid setpoint towards zero instead of forcing an abrupt zero transition, and it cannot override the PV-only rule for a positive ASK when GridCharge is OFF.
+V3.7 also widens the delayed House/PV-to-ASK matching tolerance from 20 W to 100 W while retaining the 8–12 second candidate window around a 10-second target delay. The selected history candidate is consumed once even if it does not pass the tolerance, preventing repeated comparisons against the same sample. A successful match ramps the grid setpoint towards zero instead of forcing an abrupt zero transition, and it cannot override the PV-only rule for a positive ASK when GridCharge is not ON.
 
 The Modbus telemetry smoothing introduced in V3.6 remains in place: PV is filtered with a 10-second time constant and household consumption with a 3-second time constant before being exposed to Tibber. These filters remain separate from the local controller, which continues to use fresh raw Victron source measurements.
 
