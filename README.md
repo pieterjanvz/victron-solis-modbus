@@ -64,6 +64,14 @@ External Modbus TCP client
 (e.g. Tibber or other compatible software)
 ```
 
+## Modbus client IP monitor
+
+The TCP input node `Solis Modbus TCP :1502` sends each received Modbus data message to both the virtual Solis Modbus server and the function node `Find active connected IP's`. The monitor is passive: it does not change, filter or route Modbus traffic.
+
+For each message, the monitor reads the source address from `msg.ip` (falling back to `msg.remoteAddress`). IPv4-mapped IPv6 addresses are normalised to IPv4, and only valid IPv4 addresses are retained. The monitor stores one timestamp per unique address in Node-RED flow context under `modbus_unique_ips`; a new message from an address refreshes its timestamp.
+
+Addresses older than 60 seconds are discarded the next time the monitor processes an incoming message. The Function node's status line displays the remaining unique addresses separated by ` | `; when the list is empty it displays `Geen Modbus-clients`. This is a recent-activity indicator, not a TCP connection table: the function does not receive a connection-close event, and an expired entry is only pruned when another message reaches the monitor. The list is shown in the Node-RED editor as the function node status; it is not a Modbus register or a separate FlowFuse dashboard tile.
+
 ## Requirements
 
 - Victron GX device running Venus OS with Node-RED installed and enabled.
