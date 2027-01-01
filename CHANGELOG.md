@@ -19,13 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
 
 - **Explicit GridCharge behaviour**
   - Positive ASK with GridCharge ON can request grid charging, subject to the effective import limit.
-  - Positive ASK with GridCharge OFF is restricted to available PV surplus. It cannot cause grid charging or battery discharge.
+  - Positive ASK when GridCharge is not ON (the only enabling value is `1`) is restricted to available PV surplus. It cannot cause grid charging or battery discharge.
   - Negative ASK continues to allow normal battery discharge control.
 
 - **Delayed House/PV correlation**
   - Matches the signed Tibber ASK against historical filtered House telemetry minus PV in an 8–12 second window around 10 seconds.
   - Increased the match tolerance from 20 W to 100 W.
-  - A matched sample is consumed once; the controller ramps the grid setpoint towards 0 W. Positive ASK with GridCharge OFF remains governed by PV-only charging and ignores a match override.
+  - A matched sample is consumed once; the controller ramps the grid setpoint towards 0 W. Positive ASK when GridCharge is not ON remains governed by PV-only charging and ignores a match override.
 
 ### Retained
 - Independent PV and household telemetry EMA filters for the Modbus values exposed to Tibber (10-second PV and 3-second House time constants); the local ESS controller continues to use fresh raw Victron measurements.
