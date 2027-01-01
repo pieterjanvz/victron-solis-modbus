@@ -146,6 +146,10 @@ At zero ASK, the controller uses a separate low-gain correction (`KI_ZERO = 0.05
 
 V3.7 also widens the delayed House/PV-to-ASK matching tolerance from 20 W to 100 W while retaining the 8–12 second candidate window around a 10-second target delay. The selected history candidate is consumed once even if it does not pass the tolerance, preventing repeated comparisons against the same sample. A successful match ramps the grid setpoint towards zero instead of forcing an abrupt zero transition, and it cannot override the PV-only rule for a positive ASK when GridCharge is not ON.
 
+
+
+V3.7 also adds a passive Modbus client IP activity monitor. The TCP input on port 1502 fans each received data message out to both the virtual Solis server and the `Find active connected IP's` function. That function normalises IPv4-mapped IPv6 addresses, accepts valid IPv4 addresses only, and maintains a unique address-to-last-activity timestamp map in flow context (`modbus_unique_ips`). Entries older than 60 seconds are pruned on the next incoming message. The Node-RED function-node status displays the recent unique client IPs separated by ` | `, or `Geen Modbus-clients` when empty. This is a recent-traffic monitor rather than true TCP session tracking; it does not inspect connection-close events and is not a dashboard tile or Modbus register.
+
 The Modbus telemetry smoothing introduced in V3.6 remains in place: PV is filtered with a 10-second time constant and household consumption with a 3-second time constant before being exposed to Tibber. These filters remain separate from the local controller, which continues to use fresh raw Victron source measurements.
 
 ## The evolution in perspective
