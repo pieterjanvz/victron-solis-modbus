@@ -27,6 +27,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/).
   - Increased the match tolerance from 20 W to 100 W.
   - A matched sample is consumed once; the controller ramps the grid setpoint towards 0 W. Positive ASK when GridCharge is not ON remains governed by PV-only charging and ignores a match override.
 
+### Added
+- **Modbus client IP activity monitor**
+  - Passively observes source IP addresses on the TCP input at port 1502 without changing Modbus traffic handling.
+  - Normalises IPv4-mapped IPv6 addresses and retains valid unique IPv4 addresses with a 60-second inactivity timeout.
+  - Displays recent client addresses in the Node-RED function-node status; expired entries are pruned when another message is processed. This is recent-activity monitoring, not TCP connection-state tracking.
+
 ### Retained
 - Independent PV and household telemetry EMA filters for the Modbus values exposed to Tibber (10-second PV and 3-second House time constants); the local ESS controller continues to use fresh raw Victron measurements.
 - Optional PV handling, phase-aware household-load validation, 30-second source freshness and the 60-second timeout for missing required household-load or battery-feedback data.
