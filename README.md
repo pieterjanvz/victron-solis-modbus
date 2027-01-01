@@ -115,7 +115,7 @@ The exported flow currently uses the following input services and paths. Device 
 
 | Measurement | Service | D-Bus path |
 |---|---|---|
-| Grid power | `com.victronenergy.grid/0` (grid meter; instance may differ per installation) | `/Ac/Power` |
+| Grid power | `com.victronenergy.grid/30` (EM540 Grid; instance may differ per installation) | `/Ac/Power` |
 | AC PV 1 / 2 power | `com.victronenergy.pvinverter/20` and `/21` | `/Ac/Power` |
 | DC PV 1 / 2 power | `com.victronenergy.solarcharger/277` and `/278` | `/Yield/Power` |
 | AC PV lifetime energy | `com.victronenergy.pvinverter/20` and `/21` | `/Ac/Energy/Forward` |
@@ -134,7 +134,7 @@ The exported flow currently uses the following input services and paths. Device 
 | AC export current limit (Peak Shaving) | `com.victronenergy.settings` | `/Settings/CGwacs/AcExportLimit` |
 | MultiPlus GridLimit (AC input current limit) | `com.victronenergy.vebus/276` | `/Ac/In/1/CurrentLimit` |
 
-The service instance numbers shown above are examples from the exported flow, not universal identifiers. In V3.7 the grid-power input is configured for `com.victronenergy.grid/0` (grid meter; instance may differ per installation); installations using another grid meter must select the correct service instance. The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
+The service instance numbers shown above are examples from the exported flow, not universal identifiers. In the supplied V3.7 JSON, grid power is read from `com.victronenergy.grid/30` (named **EM540 Grid (30)**); installations using another grid meter must select the correct service instance. The flow also reads the Victron AC input and export current limits from `com.victronenergy.settings` (`/Settings/CGwacs/AcInputLimit` and `/Settings/CGwacs/AcExportLimit`) and the VE.Bus MultiPlus GridLimit from `com.victronenergy.vebus/276` (`/Ac/In/1/CurrentLimit`). The Modbus register map combines whichever PV sources are fresh. The ESS controller treats PV as optional and uses `0 W` when none are fresh. For the controller's household-load calculation, a single-phase system requires fresh L1 data, while a three-phase system requires fresh L1, L2 and L3 data.
 
 ## Port 502 access
 
@@ -668,13 +668,13 @@ The Remote Dispatch failsafe timer is maintained by the Modbus server. When it e
 
 ### Delayed House-to-Tibber ASK matching
 
-Tibber can publish its ASK roughly 10 seconds after the corresponding House/PV telemetry. The controller keeps a timestamped history of the filtered House value from `solis_view.load` minus the current PV measurement. It compares this value with the signed Tibber ASK in an 8–12 second age window and selects the candidate closest to 10 seconds. A match requires:
+Tibber can publish its ASK roughly 10 seconds after the corresponding House/PV telemetry. The controller keeps a timestamped history of the filtered House value from `solis_view.load` minus the current raw PV total used by the controller. It compares this value with the signed Tibber ASK in an 8–12 second age window and selects the candidate closest to 10 seconds. A match requires:
 
 ```js
 Math.abs(request + candidate.value) <= 100
 ```
 
-The matched history entry is removed immediately, so the same sample cannot trigger another match. When a match is found, the controller ramps the grid setpoint towards exactly 0 W instead of making an abrupt setpoint jump. A positive ASK with GridCharge OFF is an explicit exception: the PV-only charging rule takes precedence and a House/ASK match cannot override it.
+The selected history candidate is consumed once, whether or not it passes the tolerance, so it cannot be tested repeatedly. When a match is found, the controller ramps the grid setpoint towards exactly 0 W instead of making an abrupt setpoint jump; it does not force an immediate zero or reset the ramp/integral as V3.6 did. A positive ASK when GridCharge is not ON is an explicit exception: the PV-only charging rule takes precedence and a House/ASK match cannot override it.
 
 ### Battery-power correction and control
 
@@ -695,13 +695,16 @@ Register 44108 contains four two-bit fields:
 | 4–5 | Grid | Grid charging setting |
 | 6–7 | Backup | Backup setting |
 
-The controller reads bits 4–5 directly to determine the grid-charge mode while Tibber is active. The observed mapping in the current implementation is:
+The controller reads bits 4–5 directly while Tibber is active. The implemented behaviour is:
 
-- 1: Grid Charge ON; `solis_disable_charge` is set to 0.
-- 2: Grid Charge OFF; `solis_disable_charge` is set to 1.
-- 0 or 3: not assigned a confirmed vendor meaning; the previously stored `solis_disable_charge` state is retained.
+- `1`: Grid Charge ON; `solis_disable_charge` is set to `0`. This is the only value that enables grid charging for a positive ASK.
+- `2`: Grid Charge OFF; `solis_disable_charge` is set to `1`.
+- `0`: displayed as OFF by the dashboard; `solis_disable_charge` retains its previous stored value.
+- `3`: displayed as unknown by the dashboard; `solis_disable_charge` retains its previous stored value.
 
-With GridCharge OFF, a positive ASK is handled as PV-only charging:
+For control calculations, every value other than `1` is treated as PV-only for a positive ASK, including `0` and `3`. This is the implemented behaviour; the project does not claim that these values are the vendor's complete enum definition.
+
+With GridCharge not ON, a positive ASK is handled as PV-only charging:
 
 PV surplus = max(0, PV power − home load)
 
@@ -799,7 +802,7 @@ Registers 44100–44115 are virtual registers stored by the Node-RED flow. Modbu
 | 44110–44115 | Reserved / additional real-time control area | Initialized to 0; exact meanings not implemented in this flow |
 | 44116–44199 | TOU schedule area | Placeholder registers initialized to 0; no TOU schedule is implemented |
 
-The 2-bit fields in register 44108 are decoded and exposed in the Node-RED status. The flow forces the grid-charging field to `1` outside active Tibber mode; in active Tibber mode it follows the value encoded in register 44108. The precise vendor enum meanings for all 2-bit field values are not defined by this project.
+The 2-bit fields in register 44108 are decoded and exposed in the Node-RED status. The ESS controller uses an internal GridCharge value of `1` when Tibber dispatch is inactive; it does not write that value back into virtual register 44108. During active Tibber dispatch it reads bits 4–5 from register 44108. The precise vendor enum meanings for all 2-bit field values are not defined by this project.
 
 ### Remote Dispatch control-register polling and Update alarm
 
